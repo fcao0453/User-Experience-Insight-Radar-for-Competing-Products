@@ -706,6 +706,7 @@ function load(){
   S=seedData(); migrate(); save(true);
 }
 function migrate(){let ch=false;
+  S.apps.forEach(a=>{if(!a.created){a.created=appCreatedAt(a);ch=true}});
   if(!Array.isArray(S.sceneTags)){S.sceneTags=S.scenes.slice(0,6).map(x=>x.name);ch=true}
   S.projects.forEach(p=>{if(!p.seen){p.seen={};ch=true}});
   if(!S.m2){S.projects.forEach(p=>Object.entries(p.reviews).forEach(([rid,rv])=>{const r=S.records.find(x=>x.id===rid);if(rv.demo&&r){rv.sug=aiSuggest(r,p,S);if(rv.state==='adopted')rv.final=rv.sug.text}}));S.m2=true;ch=true}
@@ -725,20 +726,36 @@ const REC=id=>S.records.find(r=>r.id===id);
 const PROJ=id=>S.projects.find(p=>p.id===id);
 const SC=id=>(S.scenes.find(s=>s.id===id)||{name:id}).name;
 const storeLatest=a=>a.store.slice().sort((x,y)=>cmpVer(y.v,x.v)||(y.d>x.d?1:-1))[0];
-const byDate=(x,y)=>(y.date>x.date?1:y.date<x.date?-1:cmpVer(y.version,x.version));
-const STATUS={store:{label:'商店有新版本',cls:'st-store',rank:0},pend:{label:'场景待复查',cls:'st-pend',rank:1},chg:{label:'已复查，有变化',cls:'st-chg',rank:2},same:{label:'已复查，无明显变化',cls:'st-same',rank:3}};
+const byDate=(x,y)=>(y.date>x.date?1:y.date<x.date?-1:cmpVer(y.version,x.version))||String(y.edited||y.created||'').localeCompare(String(x.edited||x.created||''))||((y.savedOrder||0)-(x.savedOrder||0));
+const STATUS={store:{label:'商店有新版本',cls:'st-store',rank:0},pend:{label:'待走查',cls:'st-pend',rank:1},chg:{label:'已复查，有变化',cls:'st-chg',rank:2},same:{label:'已复查，无明显变化',cls:'st-same',rank:3}};
 const tag=k=>`<span class="tag ${STATUS[k].cls}">${STATUS[k].label}</span>`;
 const DEMO='<span class="demo">演示数据</span>';
 const SIM='<span class="sim">模拟 AI · 非真实模型</span>';
 function activeRecs(p,appId,scene){return p.refs.filter(f=>f.active&&f.scene===scene).map(f=>REC(f.rid)).filter(r=>r&&r.app===appId).sort(byDate)}
 function projScenes(p,appId){const e=p.apps.find(a=>a.id===appId);return e?e.scenes.filter(s=>p.scenes.includes(s)):[]}
+function recordMissing(r){
+  if(!r)return ['尚无走查记录'];const missing=[];
+  if(!r.version||!r.date||!r.scene)missing.push('采集信息未填完整');
+  if(!(r.shots||[]).some(x=>x&&(x.kind==='img'?!!x.src:x.kind==='svg'&&!!x.spec)))missing.push('缺少截图');
+  const text=Object.prototype.hasOwnProperty.call(r,'insight')?String(r.insight||'').trim():String(r.changes||'').trim();
+  if(!r.noChange&&!text)missing.push('洞察未填写');return missing;
+}
+function appScenes(a){return [...new Set([...S.records.filter(r=>r.app===a.id).map(r=>r.scene),...S.projects.flatMap(p=>projScenes(p,a.id))])].filter(Boolean)}
+function needsVersionWalk(a,scene,p){const sv=storeLatest(a);if(!sv)return false;const rs=p?activeRecs(p,a.id,scene):S.records.filter(r=>r.app===a.id&&r.scene===scene);return !rs.some(r=>!recordMissing(r).length&&cmpVer(r.version,sv.v)>=0)}
+function appHasUpdate(a){const scenes=appScenes(a);return (scenes.length?scenes:[S.scenes[0]?.id]).some(scene=>needsVersionWalk(a,scene))}
+function appHasPending(a){return appHasUpdate(a)||appScenes(a).some(scene=>recordMissing(S.records.filter(r=>r.app===a.id&&r.scene===scene).sort(byDate)[0]).length>0)}
+function appCreatedAt(a){return a.created||[...a.store.map(x=>x.d),...S.records.filter(r=>r.app===a.id).map(r=>r.created||r.date)].filter(Boolean).sort()[0]||S.seededAt||''}
+function updateEventAt(a){const v=storeLatest(a);return v?(v.registeredAt||v.d||''):''}
 function statusOf(p,appId,scene){
-  const recs=activeRecs(p,appId,scene), latest=recs[0], sv=storeLatest(APP(appId)), k=appId+'|'+scene;
+  const recs=activeRecs(p,appId,scene),latest=recs[0],a=APP(appId),sv=storeLatest(a),k=appId+'|'+scene;
   const mk=(key,reason)=>({key,reason,latest,...STATUS[key]});
-  if(!latest) return mk('pend',p.gaps[k]?'需补采：本项目该场景尚无适用记录':'尚无适用记录');
-  if(sv&&cmpVer(sv.v,latest.version)>0) return mk('store',`商店 ${sv.v}（${md(sv.d)}）新于实测 ${latest.version}`);
-  if(p.flags[k]) return mk('pend',p.flags[k].note);
-  return latest.noChange?mk('same',`${latest.version} 于 ${md(latest.date)} 复查，未见明显变化`):mk('chg',`${latest.version} 于 ${md(latest.date)} 复查，记录了变化`);
+  if(!latest)return mk('pend','需补采：本项目该场景尚无走查记录');
+  const missing=recordMissing(latest);if(missing.length)return mk('pend',missing.join('；'));
+  if(sv&&cmpVer(sv.v,latest.version)>0)return mk('store',`商店 ${sv.v}（${md(sv.d)}）新于实测 ${latest.version}`);
+  const archived=S.records.filter(r=>r.app===appId&&r.scene===scene).sort(byDate)[0];
+  if(archived&&archived.id!==latest.id&&(cmpVer(archived.version,latest.version)>0||archived.date>latest.date))return mk('pend','当前引用的资料不是最新走查记录');
+  if(p.flags[k])return mk('pend',p.flags[k].note);
+  return latest.noChange?mk('same',`${latest.version} 于 ${md(latest.date)} 走查，未见明显变化`):mk('chg',`${latest.version} 于 ${md(latest.date)} 完成走查`);
 }
 function pairs(p){const out=[];for(const a of p.apps){if(!APP(a.id))continue;for(const s of projScenes(p,a.id))out.push({app:a.id,scene:s,st:statusOf(p,a.id,s)})}return out}
 const needCount=p=>pairs(p).filter(x=>x.st.key==='store'||x.st.key==='pend').length;
@@ -771,8 +788,9 @@ function sidebar(R){
 // ================= 首页 =================
 function queueItems(){
   const map={};
-  for(const p of S.projects) for(const x of pairs(p)){ if(x.st.key!=='store') continue; const k=x.app+'|'+x.scene; (map[k]=map[k]||{app:x.app,scene:x.scene,st:x.st,ps:[]}).ps.push(p); if(x.st.rank<map[k].st.rank) map[k].st=x.st; }
-  return Object.values(map).sort((a,b)=>a.st.rank-b.st.rank||((storeLatest(APP(b.app)).d>storeLatest(APP(a.app)).d)?1:-1));
+  for(const p of S.projects)for(const scenePair of pairs(p)){const a=APP(scenePair.app);if(!needsVersionWalk(a,scenePair.scene,p))continue;const k=a.id+'|'+scenePair.scene;const item=map[k]||(map[k]={app:a.id,scene:scenePair.scene,st:{...STATUS.store,key:'store',reason:`${storeLatest(a).v} 尚未完成走查`},ps:[]});item.ps.push(p)}
+  for(const a of S.apps){const scenes=appScenes(a);for(const scene of scenes.length?scenes:[S.scenes[0]?.id]){if(!scene||!needsVersionWalk(a,scene))continue;const k=a.id+'|'+scene;if(!map[k])map[k]={app:a.id,scene,st:{...STATUS.store,key:'store',reason:`${storeLatest(a).v} 尚未完成走查`},ps:[]}}}
+  return Object.values(map).sort((a,b)=>updateEventAt(APP(b.app)).localeCompare(updateEventAt(APP(a.app)))||a.app.localeCompare(b.app));
 }
 function viewHome(){
   const q=queueItems();
@@ -783,7 +801,7 @@ function viewHome(){
     <div class="quick"><button data-act="new-project">创建调研项目</button><button data-act="go" data-to="archive">浏览竞品档案</button></div>
   </section>
   <section class="sec"><div class="sec-h"><h2>竞品更新</h2></div>
-    <div class="panel queue">${q.length?q.slice(0,10).map(x=>{const a=APP(x.app),sv=storeLatest(a);return `<div class="qrow">${markHTML(a)}<div><b>${h(a.name)}</b> · ${h(SC(x.scene))}<div class="tiny muted">${h(a.platform)} · ${h(a.channel)} · 商店 <span class="mono">${h(sv.v)}</span></div></div><div>${tag(x.st.key)}</div><div class="why hide-s">${h(x.st.reason)}<div class="tiny muted">项目：${x.ps.map(p=>h(p.group+'-'+p.name)).join('、')}</div></div><button class="btn sm" data-act="home-review" data-app="${x.app}" data-scene="${x.scene}">复查</button></div>`}).join(''):'<div class="pad muted">暂无商店新版本。</div>'}</div>
+    <div class="panel queue">${q.length?q.slice(0,10).map(x=>{const a=APP(x.app),sv=storeLatest(a);return `<div class="qrow">${markHTML(a)}<div><b>${h(a.name)}</b> · ${h(SC(x.scene))}<div class="tiny muted">${h(a.platform)} · ${h(a.channel)} · 商店 <span class="mono">${h(sv.v)}</span></div></div><div>${tag(x.st.key)}</div><div class="why hide-s">${h(x.st.reason)}<div class="tiny muted">${x.ps.length?'项目：'+x.ps.map(p=>h(p.group+'-'+p.name)).join('、'):'未关联项目'}</div></div><button class="btn sm" data-act="home-review" data-app="${x.app}" data-scene="${x.scene}">复查</button></div>`}).join(''):'<div class="pad muted">暂无商店新版本。</div>'}</div>
   </section>
   <section class="sec"><div class="sec-h"><h2>怎么用</h2></div>
     <div class="guide">
@@ -804,12 +822,12 @@ function projectFilter(p){
   return F;
 }
 function recordUpdated(r){return r?(r.edited||r.created||r.date||''):''}
-function recordInsight(r){return (r.insight||'').trim()||[r.noChange?'复查后未发现明显变化。':'',r.changes,r.feeling,r.cause&&!/^（?暂无）?$/.test(r.cause.trim())?(r.causeSpec?'（推测）':'')+r.cause:''].filter(Boolean).join('\n')||'暂无洞察'}
+function recordInsight(r){if(Object.prototype.hasOwnProperty.call(r,'insight'))return (r.insight||'').trim()||(r.noChange?'复查后未发现明显变化。':'暂无洞察');return [r.noChange?'复查后未发现明显变化。':'',r.changes,r.feeling,r.cause&&!/^（?暂无）?$/.test(r.cause.trim())?(r.causeSpec?'（推测）':'')+r.cause:''].filter(Boolean).join('\n')||'暂无洞察'}
 function projectWalkGroups(p){
   const F=projectFilter(p);
   return p.apps.filter(e=>APP(e.id)).map(e=>{
     const rows=projScenes(p,e.id).filter(scene=>F.scene==='all'||F.scene===scene).map(scene=>({scene,st:statusOf(p,e.id,scene),r:activeRecs(p,e.id,scene)[0]||null})).filter(x=>F.status==='all'||F.status===x.st.key);
-    return {app:APP(e.id),rows,updated:rows.reduce((t,x)=>recordUpdated(x.r)>t?recordUpdated(x.r):t,'')};
+    return {app:APP(e.id),rows,updated:rows.reduce((t,x)=>{const recordTime=recordUpdated(x.r),versionTime=needsVersionWalk(APP(e.id),x.scene,p)?updateEventAt(APP(e.id)):'';return [t,recordTime,versionTime].sort().at(-1)},'')};
   }).filter(g=>g.rows.length).sort((a,b)=>{
     if(!a.updated||!b.updated)return (a.updated?-1:0)-(b.updated?-1:0)||a.app.name.localeCompare(b.app.name);
     const cmp=a.updated.localeCompare(b.updated);return (F.order==='asc'?cmp:-cmp)||a.app.name.localeCompare(b.app.name);
@@ -821,7 +839,7 @@ function recordAttribution(r){
 }
 function recordContents(r,a,options={}){
   const ab=UI.ab[a.id]||[],st=options.st;
-  return `${shotsHTML(r,(r.shots||[]).length||1)}<div class="record-detail"><div class="record-meta"><div class="cond"><span class="chip">${h(SC(options.scene||r.scene))}</span><span>版本 <b>${h(r.version)}</b></span><span>${h(r.platform)} · ${h(r.channel||'未记录渠道')}</span><span>采集 <b>${h(r.date)}</b></span>${st?`<span class="tag ${st.cls}" title="${h(st.reason)}">${h(st.label)}</span>`:r.noChange?'<span class="tag st-same">复查无变化</span>':''}${r.demo?DEMO:''}</div>${options.compare?`<div class="abpick" aria-label="选为对比"><button class="${ab[0]===r.id?'on':''}" data-act="pick" data-app="${a.id}" data-i="0" data-rid="${r.id}" title="选为 A">A</button><button class="${ab[1]===r.id?'on':''}" data-act="pick" data-app="${a.id}" data-i="1" data-rid="${r.id}" title="选为 B">B</button></div>`:''}</div>
+  return `${shotsHTML(r,(r.shots||[]).length||1)}<div class="record-detail"><div class="record-meta"><div class="cond"><span class="chip">${h(SC(options.scene||r.scene))}</span><span>版本 <b>${h(r.version)}</b></span><span>${h(r.platform)} · ${h(r.channel||'未记录渠道')}</span><span>采集 <b>${h(r.date)}</b></span>${st?`<span class="tag ${st.cls}" title="${h(st.reason)}">${h(st.label)}</span>`:recordMissing(r).length?`<span class="tag st-pend" title="${h(recordMissing(r).join('；'))}">待走查</span>`:r.noChange?'<span class="tag st-same">复查无变化</span>':''}${r.demo?DEMO:''}</div>${options.compare?`<div class="abpick" aria-label="选为对比"><button class="${ab[0]===r.id?'on':''}" data-act="pick" data-app="${a.id}" data-i="0" data-rid="${r.id}" title="选为 A">A</button><button class="${ab[1]===r.id?'on':''}" data-act="pick" data-app="${a.id}" data-i="1" data-rid="${r.id}" title="选为 B">B</button></div>`:''}</div>
   <div class="record-analysis"><section class="record-section"><div class="record-label">洞察</div><div class="record-text">${h(recordInsight(r))}</div></section><section class="record-section"><div class="record-label">备注</div><div class="record-text">${h(r.remarks||'暂无备注')}</div></section></div>
   <footer class="record-footer">${recordAttribution(r)}<div class="record-ops"><button class="btn sm" data-act="rec-edit" data-rid="${r.id}">编辑</button><button class="btn sm danger" data-act="rec-del" data-rid="${r.id}">删除</button></div></footer></div>`;
 }
@@ -832,8 +850,8 @@ function projectWalkGroup(p,g){
 }
 function viewProject(p){
   const today=todayISO();
-  const ups=[];p.apps.forEach(e=>{const a=APP(e.id);if(!a)return;a.store.forEach(s=>{const d=daysBetween(s.d,today);if(d>=0&&d<=30)ups.push({a,s})})});
-  ups.sort((x,y)=>y.s.d>x.s.d?1:-1);
+  const ups=[];p.apps.forEach(e=>{const a=APP(e.id);if(!a)return;const sv=storeLatest(a);if(!sv)return;const d=daysBetween(sv.d,today);if(d>=0&&d<=30&&projScenes(p,e.id).some(scene=>needsVersionWalk(a,scene,p)))ups.push({a,s:sv})});
+  ups.sort((x,y)=>updateEventAt(y.a).localeCompare(updateEventAt(x.a)));
   const ps=pairs(p); const todo=ps.filter(x=>x.st.key==='store'||x.st.key==='pend').sort((a,b)=>a.st.rank-b.st.rank);
   const conf=p.findings.filter(f=>f.status==='confirmed').sort((a,b)=>(b.confirmed||'')>(a.confirmed||'')?1:-1);
   const F=projectFilter(p), groups=projectWalkGroups(p);
@@ -903,13 +921,17 @@ function reviewRow(p,r,prev){
 function missHTML(m){return m&&m.length?`<div class="miss">${m.map(x=>`<div>证据提示：${h(x)}</div>`).join('')}</div>`:''}
 
 // ================= 档案 =================
+function archiveApps(){const F=UI.archiveFilter||(UI.archiveFilter={order:'desc',status:'all'});return S.apps.filter(a=>F.status==='updated'?appHasUpdate(a):F.status==='pending'?appHasPending(a):true).slice().sort((a,b)=>(F.order==='asc'?1:-1)*appCreatedAt(a).localeCompare(appCreatedAt(b))||a.name.localeCompare(b.name))}
 function viewArchiveIndex(){
+  const F=UI.archiveFilter||(UI.archiveFilter={order:'desc',status:'all'});
+
   return `<div class="wrap"><div class="crumb"><a href="#home">首页</a>/<span>竞品档案</span></div>
   <div class="phead"><div><h1>竞品档案</h1><p class="q">长期保存每款 App 的历次体验记录。项目只引用这里的记录，修改项目不会改动档案。</p></div><div class="acts"><button class="btn" data-act="store-form">登记商店更新（模拟）</button><button class="btn pri" data-act="record-form">新增记录</button></div></div>
-  <div class="applist">${S.apps.map(a=>{const rs=S.records.filter(r=>r.app===a.id).sort(byDate);const sv=storeLatest(a);const used=S.projects.filter(p=>p.refs.some(f=>REC(f.rid)&&REC(f.rid).app===a.id));const scs=[...new Set(rs.map(r=>r.scene))];
+  <nav class="filters walk-nav" aria-label="竞品档案筛选"><div class="fgroup"><span class="lab">创建时间</span>${[['desc','倒序 · 最新在前'],['asc','正序 · 最早在前']].map(([k,l])=>`<button class="fbtn ${F.order===k?'on':''}" data-act="archive-filter" data-k="order" data-v="${k}">${l}</button>`).join('')}</div><div class="fgroup walk-status"><span class="lab">状态</span>${[['all','全部'],['updated','有更新未走查'],['pending','待走查']].map(([k,l])=>`<button class="fbtn ${F.status===k?'on':''}" data-act="archive-filter" data-k="status" data-v="${k}">${l}</button>`).join('')}</div></nav>
+  <div class="applist">${archiveApps().map(a=>{const rs=S.records.filter(r=>r.app===a.id).sort(byDate);const sv=storeLatest(a);const used=S.projects.filter(p=>p.refs.some(f=>REC(f.rid)&&REC(f.rid).app===a.id));const scs=[...new Set(rs.map(r=>r.scene))];
     return `<article class="ccard" data-act="go" data-to="archive-${a.id}" tabindex="0" role="link"><div class="top">${markHTML(a)}<div style="flex:1;min-width:0"><div class="nm">${h(a.name)}</div><div class="pc">${h(a.platform)} · ${h(a.channel)}</div></div>${a.demo?DEMO:''}</div>
     <div class="kv"><div><div class="k">商店最新</div><div class="v">${h(sv.v)}</div><div class="d">${md(sv.d)}</div></div><div><div class="k">体验记录</div><div class="v">${rs.length} 条</div><div class="d">${rs[0]?'最近 '+md(rs[0].date):'—'}</div></div></div>
-    <div class="pad row small">${scs.map(s=>`<span class="chip">${h(SC(s))}</span>`).join('')}<span class="muted">被 ${used.length} 个项目引用</span></div></article>`}).join('')}</div></div>`;
+    <div class="pad row small">${scs.map(s=>`<span class="chip">${h(SC(s))}</span>`).join('')}${appHasUpdate(a)?'<span class="tag st-store">有更新未走查</span>':appHasPending(a)?'<span class="tag st-pend">待走查</span>':''}<span class="muted">被 ${used.length} 个项目引用</span></div></article>`}).join('')||'<div class="panel pad muted">没有符合筛选条件的竞品。</div>'}</div></div>`;
 }
 function refBy(rid){return S.projects.map(p=>{const f=p.refs.find(x=>x.rid===rid);return f?{p,f}:null}).filter(Boolean)}
 function recordTimeline(rs,a){
@@ -1013,11 +1035,11 @@ function modalHTML(){
   if(M.type==='projectRename'){const p=PROJ(M.pid);return wrap('重命名调研项目',`<div class="field"><label for="project-rename-input">项目名称</label><input type="text" id="project-rename-input" data-bind="modal.name" value="${h(M.name)}" autocomplete="off"></div>${M.err?`<div class="note warn">${h(M.err)}</div>`:''}`,`<button class="btn" data-act="close">取消</button><button class="btn pri" data-act="project-rename-save">保存名称</button>`)}
   if(M.type==='projectDelete'){const p=PROJ(M.pid);return wrap('删除调研项目',`<p>确定删除「${h(p.group)}-${h(p.name)}」吗？</p><div class="note">此项目的范围、材料引用、审阅和结论将一并移除。竞品档案中的截图、洞察和备注，以及其他项目的数据会保留。</div><p class="small muted">删除后无法恢复。</p>`,`<button class="btn" data-act="close">取消</button><button class="btn danger" data-act="project-delete-confirm">删除项目</button>`)}
   if(M.type==='img'){const r=REC(M.rid);const a=APP(r.app);return wrap(`${h(a.name)} ${h(r.version)} · ${h(SC(r.scene))}`,`<div class="lightbox"><img alt="截图" src="${shotSrc(r.shots[M.i],a)}"></div><div class="cond" style="justify-content:center"><span>${h(r.platform)} · ${h(r.channel)}</span><span>采集 <b>${h(r.date)}</b></span><span>第 ${M.i+1} / ${r.shots.length} 张</span></div>`,r.shots.length>1?`<button class="btn" data-act="img-step" data-d="-1">上一张</button><button class="btn" data-act="img-step" data-d="1">下一张</button>`:'')}
-  if(M.type==='record'){const D=M.d;const p=M.pid&&PROJ(M.pid);const a=APP(D.app);const sv=a&&storeLatest(a);const ER=M.editId&&REC(M.editId);
-    return wrap(ER?'编辑记录':'走查记录',`${ER?`<div class="note">保存后更新档案中的这条记录，引用它的 ${refBy(ER.id).length} 个项目会看到新内容；修改前的文字与采集信息作为历史版本保留。</div>`:''}${p?`<div class="note">保存后写入「${h(a.name)}」的竞品档案，并引用到项目「${h(p.group)}-${h(p.name)}」的「${h(SC(D.scene))}」分支。</div>`:''}
-    <div class="grid3"><div class="field"><label for="rf-app">App</label><select id="rf-app" data-bind="modal.d.app" data-rerender="1">${S.apps.map(x=>`<option value="${x.id}" ${x.id===D.app?'selected':''}>${h(x.name)}</option>`).join('')}</select></div>
+  if(M.type==='record'){const D=M.d;const p=M.pid&&PROJ(M.pid);const a=APP(D.app)||{id:'',name:D.appName||'竞品',color:'#2B5A86'};const sv=a.id&&storeLatest(a);const ER=M.editId&&REC(M.editId);
+    return wrap(ER?'编辑记录':'走查记录',`${ER?`<div class="note">保存后更新档案中的这条记录，引用它的 ${refBy(ER.id).length} 个项目会看到新内容；修改前的文字与采集信息作为历史版本保留。</div>`:''}${p?`<div class="note">保存后按填写的竞品名称写入档案，并关联到项目「${h(p.group)}-${h(p.name)}」的「${h(SC(D.scene))}」分支。</div>`:''}
+    <div class="grid3"><div class="field"><label for="rf-app">App</label><input type="text" id="rf-app" data-bind="modal.d.appName" value="${h(D.appName||'')}" placeholder="手动输入竞品名称" autocomplete="off"><span class="hint">已有名称会关联原档案，新名称会自动创建竞品档案。</span></div>
     <div class="field"><label for="rf-scene">业务场景</label><select id="rf-scene" data-bind="modal.d.scene">${(p?S.scenes.filter(s=>p.scenes.includes(s.id)):S.scenes).map(s=>`<option value="${s.id}" ${s.id===D.scene?'selected':''}>${h(s.name)}</option>`).join('')}</select></div>
-    <div class="field"><label for="rf-v">实测版本号</label><input type="text" id="rf-v" class="mono" data-bind="modal.d.version" value="${h(D.version)}"><span class="hint">商店最新：${sv?h(sv.v):'—'}</span></div></div>
+    <div class="field"><label for="rf-v">实测版本号</label><input type="text" id="rf-v" class="mono" data-bind="modal.d.version" value="${h(D.version)}"><span class="hint">商店最新：${sv?h(sv.v):'首次走查，请填写版本号'}</span></div></div>
     <div class="grid4"><div class="field"><label for="rf-pf">平台</label><select id="rf-pf" data-bind="modal.d.platform">${['iOS','Android','HarmonyOS','iPadOS','Web / H5'].map(x=>`<option ${x===D.platform?'selected':''}>${x}</option>`).join('')}</select></div>
     <div class="field"><label for="rf-ch">渠道</label><input type="text" id="rf-ch" list="chs" data-bind="modal.d.channel" value="${h(D.channel)}"><datalist id="chs"><option>App Store</option><option>华为应用市场</option><option>鸿蒙应用市场</option><option>应用宝</option><option>小米应用商店</option><option>官网下载</option><option>TestFlight / 内测</option></datalist></div>
     <div class="field"><label for="rf-d">采集日期</label><input type="date" id="rf-d" data-bind="modal.d.date" value="${h(D.date)}"></div>
@@ -1025,6 +1047,7 @@ function modalHTML(){
     <div class="field"><span class="flabel">截图</span><label class="drop" id="drop" for="rf-file">点击选择或拖入截图（可多张，自动压缩后保存在本浏览器）</label><input type="file" id="rf-file" accept="image/*" multiple hidden data-on="files">
     ${D.shots.length?`<div class="thumbs">${D.shots.map((s,i)=>`<div class="t"><img alt="截图 ${i+1}" src="${shotSrc(s,a)}"><button data-act="rf-rm" data-i="${i}" aria-label="移除">×</button></div>`).join('')}</div>`:''}</div>
     <label class="check"><input type="checkbox" data-bind="modal.d.noChange" data-rerender="1" ${D.noChange?'checked':''}>复查后未发现明显变化</label>
+    <p class="small muted">截图或洞察尚未补齐时，可先保存为待走查记录，补齐后自动更新状态。</p>
     <div class="field"><label for="rf-insight">洞察</label><textarea class="in" id="rf-insight" data-bind="modal.d.insight" placeholder="整理本次走查的核心结论，可使用下方助手生成建议">${h(D.insight||'')}</textarea></div>
     <div class="panel pad stack"><div class="row between"><b>AI 助手 · 优化与润色</b>${SIM}</div><p class="small muted">根据你填写的洞察整理表达，不识别截图、不补充事实；建议经你确认后才会填入洞察。</p><div><button class="btn sm" data-act="rf-ai">生成润色建议</button></div>${M.aiDraft!==undefined?`<div class="field"><label for="rf-ai-draft">润色建议（可编辑）</label><textarea class="in" id="rf-ai-draft" data-bind="modal.aiDraft">${h(M.aiDraft)}</textarea></div><div class="row"><button class="btn sm pri" data-act="rf-ai-apply">采用为洞察</button><button class="btn sm" data-act="rf-ai-dismiss">放弃建议</button></div>`:''}</div>
     <div class="field"><label for="rf-remarks">备注</label><textarea class="in" id="rf-remarks" data-bind="modal.d.remarks" placeholder="补充说明、待验证问题或交付备注">${h(D.remarks||'')}</textarea></div>
@@ -1133,7 +1156,14 @@ function renderModal(){document.getElementById('modal').innerHTML=modalHTML();co
 function setPath(path,val){const ks=path.split('.');let o=UI;for(let i=0;i<ks.length-1;i++){if(o[ks[i]]==null)o[ks[i]]={};o=o[ks[i]]}o[ks[ks.length-1]]=val}
 function compress(file){return new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>{const img=new Image();img.onload=()=>{const sc=Math.min(1,480/img.width,2000/img.height);const c=document.createElement('canvas');c.width=Math.max(1,Math.round(img.width*sc));c.height=Math.max(1,Math.round(img.height*sc));c.getContext('2d').drawImage(img,0,0,c.width,c.height);res(c.toDataURL('image/jpeg',.78))};img.onerror=rej;img.src=fr.result};fr.onerror=rej;fr.readAsDataURL(file)})}
 async function addFiles(files){if(!UI.modal||UI.modal.type!=='record')return;for(const f of files){if(!/^image\//.test(f.type))continue;try{UI.modal.d.shots.push({kind:'img',src:await compress(f)})}catch(e){toast('有一张图片无法读取，已跳过')}}renderModal()}
-function newRecordDraft(ctx){const a=APP(ctx.app||S.apps[0].id);return {app:a.id,scene:ctx.scene||(ctx.pid?projectFilter(PROJ(ctx.pid)).scene==='all'?PROJ(ctx.pid).scenes[0]:projectFilter(PROJ(ctx.pid)).scene:'home'),version:storeLatest(a).v,platform:a.platform,channel:a.channel,date:todayISO(),author:'研究员',shots:[],noChange:false,changes:'',feeling:'',cause:'',causeSpec:true,insight:'',remarks:''}}
+function normalizedAppName(t){return String(t||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()}
+function findAppName(t){const n=normalizedAppName(t);return S.apps.find(a=>normalizedAppName(a.name)===n)}
+function newRecordDraft(ctx){const a=ctx.app&&APP(ctx.app);return {app:a?a.id:'',appName:a?a.name:'',scene:ctx.scene||(ctx.pid?(projectFilter(PROJ(ctx.pid)).scene==='all'?PROJ(ctx.pid).scenes[0]:projectFilter(PROJ(ctx.pid)).scene):S.scenes[0]?.id),version:a?storeLatest(a).v:'',platform:a?a.platform:'iOS',channel:a?a.channel:'App Store',date:todayISO(),author:'研究员',shots:[],noChange:false,changes:'',feeling:'',cause:'',causeSpec:true,insight:'',remarks:''}}
+function recordApp(D){let a=findAppName(D.appName);if(a)return a;const name=D.appName.trim(),now=new Date().toISOString();a={id:uid('a'),name,mark:Array.from(name)[0],color:'#2B5A86',platform:D.platform,channel:(D.channel||'').trim(),demo:false,created:now,store:[{id:uid('s'),v:D.version,d:D.date,note:'首次走查登记',src:'走查记录',registeredAt:now}]};S.apps.push(a);return a}
+function syncWalkRecord(r,pid,previous){
+  if(previous)S.projects.forEach(p=>p.refs.filter(f=>f.rid===r.id).forEach(f=>{f.scene=r.scene;if(!p.scenes.includes(r.scene)){f.active=false;return}let e=p.apps.find(a=>a.id===r.app);if(!e){e={id:r.app,scenes:[r.scene]};p.apps.push(e)}if(!e.scenes.includes(r.scene))e.scenes.push(r.scene)}));
+  S.projects.forEach(p=>{let e=p.apps.find(a=>a.id===r.app);const direct=p.id===pid;if(direct&&!e){e={id:r.app,scenes:[r.scene]};p.apps.push(e)}if(direct&&e&&!e.scenes.includes(r.scene))e.scenes.push(r.scene);if(!p.scenes.includes(r.scene)||!e||!e.scenes.includes(r.scene))return;addRef(p,r.id,r.scene,'walkthrough');if(!recordMissing(r).length)delete p.flags[r.app+'|'+r.scene]});
+}
 function addRef(p,rid,scene,via){const f=p.refs.find(x=>x.rid===rid);if(f){f.scene=scene;f.active=true}else p.refs.push({rid,scene,active:true,added:todayISO(),via:via||''});const r=REC(rid);delete p.gaps[r.app+'|'+scene]}
 
 const ACT={
@@ -1145,7 +1175,7 @@ const ACT={
   'project-delete'(t){UI.modal={type:'projectDelete',pid:t.dataset.pid};render()},
   'project-delete-confirm'(){const id=UI.modal.pid,R=route();S.projects=S.projects.filter(p=>p.id!==id);['manage','filters','scope','rescope'].forEach(key=>delete UI[key][id]);['branch','editing'].forEach(key=>Object.keys(UI[key]).filter(k=>k.startsWith(id+'|')).forEach(k=>delete UI[key][k]));UI.modal=null;if(UI.wiz&&UI.wiz.editPid===id)UI.wiz=null;save();if(['project','module','scope','rescope','findings','finding'].includes(R.v)&&R.a===id)go('home');render();toast('项目已删除，竞品档案已保留')},
 
-  'cmp-insight-save'(t){const r=REC(t.dataset.rid),draft=UI.cmpEdits&&UI.cmpEdits[r.id];if(draft===undefined)return toast('洞察尚未修改');const value=draft.trim();if(!value)return toast('洞察不能为空');if(value===recordInsight(r)){delete UI.cmpEdits[r.id];render();return toast('洞察没有变化')}const keys=['scene','version','platform','channel','date','changes','feeling','cause','causeSpec','noChange','author','insight','remarks'];(r.history=r.history||[]).push({at:new Date().toISOString(),shots:(r.shots||[]).length,...Object.fromEntries(keys.map(k=>[k,r[k]]))});r.insight=value;r.edited=new Date().toISOString();S.projects.forEach(p=>{if(p.reviews[r.id])p.reviews[r.id].stale=true});delete UI.cmpEdits[r.id];save();render();toast('洞察已保存，并同步到走查记录')},
+  'cmp-insight-save'(t){const r=REC(t.dataset.rid),draft=UI.cmpEdits&&UI.cmpEdits[r.id];if(draft===undefined)return toast('洞察尚未修改');const value=draft.trim();if(!value)return toast('洞察不能为空');if(value===recordInsight(r)){delete UI.cmpEdits[r.id];render();return toast('洞察没有变化')}const keys=['scene','version','platform','channel','date','changes','feeling','cause','causeSpec','noChange','author','insight','remarks'];(r.history=r.history||[]).push({at:new Date().toISOString(),shots:(r.shots||[]).length,...Object.fromEntries(keys.map(k=>[k,r[k]]))});r.insight=value;r.edited=new Date().toISOString();S.projects.forEach(p=>{if(p.reviews[r.id])p.reviews[r.id].stale=true});delete UI.cmpEdits[r.id];syncWalkRecord(r,null,null);save();render();toast('洞察已保存，并同步到走查记录')},
   'cmp-insight-cancel'(t){if(UI.cmpEdits)delete UI.cmpEdits[t.dataset.rid];render()},
 
   'project-export'(t){releaseDelivery(UI.modal);UI.modal={type:'export',pid:t.dataset.pid};renderModal();prepareDeliveryExport(UI.modal)},
@@ -1163,26 +1193,21 @@ const ACT={
   filter(t){UI.filters[t.dataset.pid][t.dataset.k]=t.dataset.v;render()},
   branch(t){UI.branch[t.dataset.key]=t.dataset.scene;UI.focus=null;render()},
   'project-settings'(t){openProjectEditor(PROJ(t.dataset.pid))},
-  'project-record-form'(t){const p=PROJ(t.dataset.pid),F=projectFilter(p),scene=F.scene==='all'?p.scenes[0]:F.scene;const app=(p.apps.find(a=>projScenes(p,a.id).includes(scene))||p.apps[0]||S.apps[0]);if(!app)return toast('请先在竞品档案中添加 App');ACT['record-form']({dataset:{pid:p.id,app:app.id,scene}})},
+  'archive-filter'(t){UI.archiveFilter=UI.archiveFilter||{order:'desc',status:'all'};UI.archiveFilter[t.dataset.k]=t.dataset.v;render()},
+  'project-record-form'(t){const p=PROJ(t.dataset.pid),F=projectFilter(p),scene=F.scene==='all'?p.scenes[0]:F.scene;ACT['record-form']({dataset:{pid:p.id,scene}})},
   'record-form'(t){const ctx={pid:t.dataset.pid,app:t.dataset.app,scene:t.dataset.scene};UI.modal={type:'record',pid:ctx.pid,d:newRecordDraft(ctx)};renderModal();const el=document.getElementById('rf-v');el&&el.focus()},
   'rf-rm'(t){UI.modal.d.shots.splice(+t.dataset.i,1);renderModal()},
-  'rf-save'(){const M=UI.modal,D=M.d;D.version=(D.version||'').trim();
-    if(!D.version||!D.date){M.err='请填写实测版本号和采集日期。';return renderModal()}
-    if(!D.noChange&&!(D.insight||'').trim()){M.err='请填写洞察；如果走查后没有变化，请勾选“复查后未发现明显变化”。';return renderModal()}
-    if(M.editId){const r=REC(M.editId);const keys=['scene','version','platform','channel','date','changes','feeling','cause','causeSpec','noChange','author','insight','remarks'];
-      (r.history=r.history||[]).push({at:todayISO(),shots:(r.shots||[]).length,...Object.fromEntries(keys.map(k=>[k,r[k]]))});
-      Object.assign(r,{scene:D.scene,version:D.version,platform:D.platform,channel:(D.channel||'').trim(),date:D.date,shots:D.shots,insight:(D.insight||'').trim(),remarks:(D.remarks||'').trim(),changes:(D.changes||D.insight||'').trim()||(D.noChange?'复查后未发现明显变化。':''),feeling:(D.feeling||'').trim(),cause:(D.cause||'').trim(),causeSpec:!!D.causeSpec&&!!(D.cause||'').trim(),noChange:!!D.noChange,author:D.author||r.author,edited:new Date().toISOString()});
-      S.projects.forEach(p=>{if(p.reviews[r.id])p.reviews[r.id].stale=true});
-      save();UI.modal=null;UI.focus=r.id;UI.focusDone=null;render();toast('已保存修改，修改前的内容已作为历史版本保留');return}
-    const r={id:uid('r'),app:D.app,scene:D.scene,version:D.version,platform:D.platform,channel:D.channel.trim(),date:D.date,shots:D.shots,insight:(D.insight||'').trim(),remarks:(D.remarks||'').trim(),changes:(D.changes||D.insight||'').trim()||(D.noChange?'复查后未发现明显变化。':''),feeling:(D.feeling||'').trim(),cause:(D.cause||'').trim(),causeSpec:!!D.causeSpec&&!!(D.cause||'').trim(),noChange:!!D.noChange,author:D.author||'研究员',demo:false,created:new Date().toISOString()};
-    S.records.push(r);let msg='已保存到竞品档案';
-    if(M.pid){const p=PROJ(M.pid);let e=p.apps.find(x=>x.id===r.app);if(!e){e={id:r.app,scenes:[r.scene]};p.apps.push(e)}else if(!e.scenes.includes(r.scene))e.scenes.push(r.scene);if(p.scenes.includes(r.scene)){addRef(p,r.id,r.scene);delete p.flags[r.app+'|'+r.scene];const st=statusOf(p,r.app,r.scene);msg=`已保存并引用到本项目 · ${SC(r.scene)}状态：${st.label}`;UI.branch[p.id+'|'+r.app]=r.scene;UI.focus=r.id}}
-    else UI.focus=r.id;
-    save();UI.modal=null;render();toast(msg)},
+  'rf-save'(){const M=UI.modal,D=M.d;D.appName=String(D.appName||'').trim();D.version=String(D.version||'').trim();if(!D.appName){M.err='请填写竞品名称';return renderModal()}if(!D.version||!D.date||!D.scene){M.err='请填写实测版本号、采集日期和业务场景';return renderModal()}
+    const a=recordApp(D),old=M.editId&&REC(M.editId),keys=['app','scene','version','platform','channel','date','changes','feeling','cause','causeSpec','noChange','author','insight','remarks'];
+    if(old)(old.history=old.history||[]).push({at:new Date().toISOString(),shots:(old.shots||[]).length,...Object.fromEntries(keys.map(k=>[k,old[k]]))});
+    const previous=old?{app:old.app,scene:old.scene}:null;
+    const values={app:a.id,scene:D.scene,version:D.version,platform:D.platform,channel:(D.channel||'').trim(),date:D.date,shots:D.shots,insight:(D.insight||'').trim(),remarks:(D.remarks||'').trim(),changes:(D.changes||D.insight||'').trim()||(D.noChange?'复查后未发现明显变化。':''),feeling:(D.feeling||'').trim(),cause:(D.cause||'').trim(),causeSpec:!!D.causeSpec&&!!(D.cause||'').trim(),noChange:!!D.noChange,author:D.author||'研究员'};
+    const r=old||{id:uid('r'),demo:false,created:new Date().toISOString()};r.savedOrder=Math.max(0,...S.records.map(x=>x.savedOrder||0))+1;Object.assign(r,values);if(old){r.edited=new Date().toISOString();S.projects.forEach(p=>{if(p.reviews[r.id])p.reviews[r.id].stale=true})}else S.records.push(r);
+    syncWalkRecord(r,M.pid,previous);const missing=recordMissing(r);save();UI.modal=null;UI.focus=r.id;UI.focusDone=null;if(M.pid)UI.branch[M.pid+'|'+r.app]=r.scene;render();toast(missing.length?'已保存为待走查记录：'+missing.join('；'):'走查已完成，相关更新与待走查提示已清除')},
   'store-form'(t){const a=APP(t.dataset.app)||S.apps[0];UI.modal={type:'store',d:{app:a.id,v:'',d:todayISO(),note:'',sim:false}};renderModal()},
   'sf-sim'(){const D=UI.modal.d;D.v=bumpVer(storeLatest(APP(D.app)).v);D.note=D.note||'模拟更新：版本说明待补充';D.sim=true;D.d=todayISO();renderModal()},
   'sf-save'(){const M=UI.modal,D=M.d;const a=APP(D.app);D.v=(D.v||'').trim();if(!D.v){M.err='请填写版本号，或点“填入模拟版本”。';return renderModal()}if(a.store.some(s=>s.v===D.v)){M.err='该版本已登记过。';return renderModal()}
-    a.store.push({id:uid('s'),v:D.v,d:D.d||todayISO(),note:D.note.trim(),src:D.sim?'模拟更新 · 演示':'手动登记'});save();UI.modal=null;render();toast(`已登记 ${a.name} ${D.v}，相关项目的场景状态已更新`)},
+    a.store.push({id:uid('s'),v:D.v,d:D.d||todayISO(),note:D.note.trim(),src:D.sim?'模拟更新 · 演示':'手动登记',registeredAt:new Date().toISOString()});save();UI.modal=null;render();toast(`已登记 ${a.name} ${D.v}，相关项目的场景状态已更新`)},
   flag(t){const p=PROJ(t.dataset.pid),k=t.dataset.app+'|'+t.dataset.scene;if(p.flags[k])delete p.flags[k];else p.flags[k]={note:'研究员标记为待复查',at:todayISO()};save();render()},
   'ref-picker'(t){UI.modal={type:'refpick',pid:t.dataset.pid,app:t.dataset.app,scene:t.dataset.scene};renderModal()},
   'ref-add'(t){const M=UI.modal,p=PROJ(M.pid);addRef(p,t.dataset.rid,M.scene,'archive');save();UI.modal=null;render();toast('已引用，原始记录未改动')},
@@ -1271,7 +1296,7 @@ const ACT={
       const a={id:'a'+Date.now().toString(36),name:n,mark:((D.mark||'').trim()||n.replace(/银行$/,'')[0]||n[0]).slice(0,1),color:D.color||'#5B6B7A',platform:D.platform,channel:(D.channel||'').trim(),demo:false,store:[{id:uid('s'),v,d:todayISO(),note:'',src:'手动登记'}]};S.apps.push(a);ids=[a.id]}
     let reused=0,miss=0;ids.forEach(id=>{p.apps.push({id,scenes:D.scenes.slice()});D.scenes.forEach(sid=>{const r=S.records.filter(x=>x.app===id&&x.scene===sid).sort(byDate)[0];if(r&&D.reuse){addRef(p,r.id,sid,'archive');reused++}else{p.gaps[id+'|'+sid]=true;miss++}})});
     save();UI.modal=null;render();toast(`已新建 ${ids.length} 个竞品：复用 ${reused} 条记录，${miss} 个场景需补采`)},
-  'rec-edit'(t){const r=REC(t.dataset.rid);UI.modal={type:'record',editId:r.id,d:{app:r.app,scene:r.scene,version:r.version,platform:r.platform,channel:r.channel||'',date:r.date,author:r.author||'研究员',shots:(r.shots||[]).slice(),noChange:!!r.noChange,changes:r.changes||'',feeling:r.feeling||'',cause:r.cause||'',causeSpec:!!r.causeSpec,insight:recordInsight(r),remarks:r.remarks||''}};renderModal()},
+  'rec-edit'(t){const r=REC(t.dataset.rid);UI.modal={type:'record',editId:r.id,d:{app:r.app,appName:APP(r.app).name,scene:r.scene,version:r.version,platform:r.platform,channel:r.channel||'',date:r.date,author:r.author||'研究员',shots:(r.shots||[]).slice(),noChange:!!r.noChange,changes:r.changes||'',feeling:r.feeling||'',cause:r.cause||'',causeSpec:!!r.causeSpec,insight:recordInsight(r),remarks:r.remarks||''}};renderModal()},
   'rec-del'(t){UI.modal={type:'recdel',rid:t.dataset.rid};renderModal()},
   'rec-del-do'(){const rid=UI.modal.rid;const r=REC(rid);
     S.projects.forEach(p=>{const had=p.refs.filter(f=>f.rid===rid);p.refs=p.refs.filter(f=>f.rid!==rid);delete p.reviews[rid];
@@ -1309,7 +1334,7 @@ document.addEventListener('input',e=>{const b=e.target.dataset&&e.target.dataset
 document.addEventListener('change',e=>{
   const t=e.target,b=t.dataset.bind;
   if(b){setPath(b,t.type==='checkbox'?t.checked:t.value);
-    if(b==='modal.d.app'&&UI.modal.type==='record'){const a=APP(t.value);Object.assign(UI.modal.d,{version:storeLatest(a).v,platform:a.platform,channel:a.channel})}
+    if(b==='modal.d.appName'&&UI.modal.type==='record'){const a=findAppName(t.value),D=UI.modal.d;const previous=D.app;D.app=a?a.id:'';if(a&&previous!==a.id&&!UI.modal.editId){Object.assign(D,{version:storeLatest(a).v,platform:a.platform,channel:a.channel});for(const [id,key] of [['rf-v','version'],['rf-pf','platform'],['rf-ch','channel']]){const field=document.getElementById(id);if(field)field.value=D[key]}}}
     if(t.dataset.rerender){renderModal();return}}
   const on=t.dataset.on;
   if(on==='files'){addFiles(t.files);return}
