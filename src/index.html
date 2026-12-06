@@ -450,7 +450,9 @@ textarea.in{min-height:70px;resize:vertical;line-height:1.55}
 <script src="export.js"></script>
 <script>
 // ================= 工具 =================
-const LS_KEY='jingpin-fuchatai-v1';
+const LEGACY_LS_KEY='jingpin-fuchatai-v1';
+const STORAGE_SCOPE=(location.pathname||'/').replace(/\/index\.html$/,'/').replace(/\/+$/,'')||'/';
+const LS_KEY='guanwei-research-v2:'+STORAGE_SCOPE;
 const pad2=n=>String(n).padStart(2,'0');
 const iso=d=>`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
 const todayISO=()=>iso(new Date());
@@ -624,11 +626,11 @@ function aiSuggest(r,p,st){
 let S=null, MEM=null;
 const UI={manage:{},filters:{},branch:{},ab:{},archScene:{},editing:{},focus:null,modal:null,wiz:null,scope:{},rescope:{},savedAt:null,lastRoute:'',sideOpen:false,newFinding:null,toast:null};
 function load(){
-  let raw=null; try{raw=localStorage.getItem(LS_KEY)}catch(e){}
-  if(raw){try{S=JSON.parse(raw);if(S&&S.v===1){UI.savedAt=S._savedAt||null;if(migrate())save(true);return}}catch(e){}}
+  let raw=null,fromLegacy=false;try{raw=localStorage.getItem(LS_KEY);if(!raw){raw=localStorage.getItem(LEGACY_LS_KEY);fromLegacy=!!raw}}catch(e){}
+  if(raw){try{S=JSON.parse(raw);if(S&&S.v===1){UI.savedAt=S._savedAt||null;const changed=migrate();if(changed||fromLegacy)save(true);return}}catch(e){}}
   S=emptyData(); migrate(); save(true);
 }
-function emptyData(){const {scenes}=seedData();return {v:1,seededAt:todayISO(),scenes,apps:[],records:[],projects:[],demoSchema:1,demoVisible:false}}
+function emptyData(){const {scenes}=seedData();return {v:1,seededAt:todayISO(),scenes,apps:[],records:[],projects:[],demoSchema:1,demoVisible:false,retiredSampleCleanup:1}}
 function removeDemoData(legacy=false){
   const appIds=new Set(S.apps.filter(a=>a.demo||a.demoScope).map(a=>a.id));
   const recordIds=new Set(S.records.filter(r=>r.demo||r.demoScope||appIds.has(r.app)).map(r=>r.id));
@@ -645,7 +647,27 @@ function showDemoData(){
   for(const a of apps)a.demoScope=true;for(const r of records)r.demoScope=true;project.demoScope=true;project.title='银行产品首页';
   S.apps.push(...apps);S.records.push(...records);S.projects.push(project);S.demoVisible=true;
 }
+// Remove only the retired product requested by the owner; retain unrelated research.
+function removeRetiredSample(){
+  const retired=a=>normalizedAppName(a.name)==='蔚来';
+  const appIds=new Set(S.apps.filter(retired).map(a=>a.id));
+  const recordIds=new Set(S.records.filter(r=>appIds.has(r.app)).map(r=>r.id));
+  const relatedProjects=new Set(S.projects.filter(p=>(p.apps||[]).some(a=>appIds.has(a.id))||(p.refs||[]).some(f=>recordIds.has(f.rid))||/蔚来/.test([p.title,p.name,p.group].filter(Boolean).join(' '))).map(p=>p.id));
+  S.apps=S.apps.filter(a=>!appIds.has(a.id));S.records=S.records.filter(r=>!recordIds.has(r.id));
+  for(const p of S.projects){
+    p.apps=(p.apps||[]).filter(a=>!appIds.has(a.id));p.refs=(p.refs||[]).filter(f=>!recordIds.has(f.rid));
+    for(const id of recordIds)if(p.reviews)delete p.reviews[id];
+    p.findings=(p.findings||[]).flatMap(f=>{
+      const removed=(f.apps||[]).some(id=>appIds.has(id))||(f.rids||[]).some(id=>recordIds.has(id));
+      const apps=(f.apps||[]).filter(id=>!appIds.has(id)),rids=(f.rids||[]).filter(id=>!recordIds.has(id));
+      return removed&&!apps.length&&!rids.length?[]:[{...f,apps,rids}];
+    });
+    for(const field of ['flags','gaps'])for(const key of Object.keys(p[field]||{}))if(appIds.has(key.split('|')[0]))delete p[field][key];
+  }
+  S.projects=S.projects.filter(p=>!relatedProjects.has(p.id)||p.apps.length||p.refs.length||p.findings.length);
+}
 function migrate(){let ch=false;
+  if(!S.retiredSampleCleanup){removeRetiredSample();S.retiredSampleCleanup=1;ch=true}
   if(!S.demoSchema){removeDemoData(true);S.demoSchema=1;ch=true}
 
   S.apps.forEach(a=>{if(!a.created){a.created=appCreatedAt(a);ch=true}});

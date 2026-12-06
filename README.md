@@ -2,8 +2,16 @@
 
 收集竞品截图与走查洞察，按项目组织并导出交付。本次在原有页面布局上接入真实应用目录、版本历史及后台监测接口。
 
-- 在线版：https://guanwei-original-preview.cottonmite5.chatgpt.site
-- GitHub Pages 使用根目录 `index.html`；真实数据请求发送到上述在线版后端。只有 HTML、没有后端时无法独立提供监测。
+- 在线使用（GitHub Pages）：https://fcao0453.github.io/User-Experience-Insight-Radar-for-Competing-Products/
+- 代码仓库：https://github.com/fcao0453/User-Experience-Insight-Radar-for-Competing-Products
+
+GitHub Pages 使用根目录 `index.html`。**当前版本已经接入部署中的后端**：前端通过 HTTPS 调用应用搜索、版本登记和监测查询接口，使用者无需另外搭建服务。GitHub Pages 负责展示页面，后端负责访问应用商店和持久保存版本监测数据；两者共同提供当前功能。
+
+## 首次使用
+
+第一次打开时，调研项目、竞品档案和走查记录均为空，不会自动创建产品或项目。「查看演示示例」仅在主动点击后加载银行演示，关闭后移除示例。已有浏览器中遗留的「蔚来」档案、走查及仅与其关联的项目会在本次升级时一次性清理；混合项目保留其他产品的记录。以后用户自行创建的项目正常保留。
+
+本地存储按站点路径隔离。升级会迁移旧格式中的其余研究资料，不清空其他项目、截图或洞察；原存储保留，避免影响同域名下其他旧原型。
 
 ## 真实数据范围
 
@@ -49,6 +57,17 @@
 - 后台不可用时，已绑定 App 的走查仍可保存；保留真实版本、截图、洞察及历史。不曾成功绑定的新 App 则保留输入、明确报错，不生成虚假档案。
 - 页面布局与样式保持不变，反馈显示在现有来源/时间文字和表单提示中。
 
+## 后端如何工作
+
+当前采用「GitHub Pages 前端 + 已部署 Worker 后端 + R2 存储」方案，已有后端，无需为 GitHub Pages 再增加一个。API 地址配置见 [src/real-data.js](https://github.com/fcao0453/User-Experience-Insight-Radar-for-Competing-Products/blob/main/src/real-data.js)，后端入口见 [server/worker.mjs](https://github.com/fcao0453/User-Experience-Insight-Radar-for-Competing-Products/blob/main/server/worker.mjs)。本轮已验证来自 GitHub Pages 域名的应用搜索和健康检查均正常，健康检查确认持久存储可读。
+
+| 内容 | 当前存储位置 |
+| --- | --- |
+| 应用商店图标、版本、更新历史和监测状态 | 后端 R2 |
+| 用户创建的项目、截图、洞察和备注 | 当前浏览器本地 |
+
+如果现有后端停用，仅 GitHub Pages 的 HTML 无法继续执行商店抓取和后台监测。需要完全独立部署时，将仓库中的 Worker 部署到自己的服务账号，绑定名为 `BUCKET` 的 R2 存储，然后更新前端 API 地址和后端跨域白名单，并配置定时调用监测接口。服务端密钥只放在后端环境变量中。迁移后应验证 `/api/health`、应用搜索、版本登记和定时监测；当前后端运行期间不需要执行这次迁移。
+
 ## 开发与部署
 
 要求 Node.js 22 或更新版本，无第三方服务端依赖：
@@ -65,7 +84,7 @@ npm run build
 - `MONITOR_OWNER_EMAIL`：有权通过站点工具运行监测的已验证所有者邮箱。
 - `MONITOR_TOKEN`：独立管理员接口密钥；仅用于服务端运维，不能放入定时任务提示词。
 
-公开查询只读取固定来源，校验商店 ID/包名，拒绝任意网址；来源错误不生成虚拟版本。跨域仅允许现有站点与 `https://fcao0453.github.io`。根目录 HTML 会调用既有托管后端；如自行部署到其他地址，需要同步修改客户端后端地址、CORS 白名单及来源说明。
+公开查询只读取固定来源，校验商店 ID/包名，拒绝任意网址；来源错误不生成虚拟版本。跨域仅允许现有后端域名与 GitHub Pages 域名 `fcao0453.github.io`。根目录 HTML 会调用既有托管后端；如自行部署到其他地址，需要同步修改客户端后端地址、CORS 白名单及来源说明。
 
 手机号/微信登录尚未启用，后续需短信服务和微信开放平台配置。正式多人使用前还需用户隔离、云端研究材料存储、配额与运营监控；当前版本用于真实数据试用，不宣称已具备这些能力。
 

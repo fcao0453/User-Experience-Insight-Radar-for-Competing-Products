@@ -5,12 +5,12 @@ import vm from 'node:vm';
 function frontend(fetcher,options={project:true}){
   const elements=Object.fromEntries(['side','main','modal','toast'].map(id=>[id,{innerHTML:'',classList:{toggle(){}},scrollIntoView(){}}]));
   const listeners={},timers=new Map();let timerId=0;const storage=options.storage||{};
-  const context={console,isDeliveryDownload:()=>false,document:{getElementById:id=>elements[id]||null,addEventListener:(name,fn)=>(listeners[name]||=[]).push(fn),querySelector:()=>null,querySelectorAll:()=>[],documentElement:{setAttribute(){}}},window:{addEventListener(){},scrollTo(){}},location:{hash:'#project-pa',hostname:'guanwei-original-preview.cottonmite5.chatgpt.site'},localStorage:{getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v},setTimeout:(fn)=>{timers.set(++timerId,fn);return timerId},setInterval:()=>0,clearTimeout:id=>timers.delete(id),Date,encodeURIComponent,AbortController,AbortSignal,fetch:fetcher};
+  const context={console,isDeliveryDownload:()=>false,document:{getElementById:id=>elements[id]||null,addEventListener:(name,fn)=>(listeners[name]||=[]).push(fn),querySelector:()=>null,querySelectorAll:()=>[],documentElement:{setAttribute(){}}},window:{addEventListener(){},scrollTo(){}},location:{hash:'#project-pa',pathname:options.pathname||'/',hostname:options.hostname||'guanwei-original-preview.cottonmite5.chatgpt.site'},localStorage:{getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v},setTimeout:(fn)=>{timers.set(++timerId,fn);return timerId},setInterval:()=>0,clearTimeout:id=>timers.delete(id),Date,encodeURIComponent,AbortController,AbortSignal,fetch:fetcher};
   vm.createContext(context);
   const html=fs.readFileSync(new URL('../src/index.html',import.meta.url),'utf8');
   const inline=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(x=>x[1]).join('\n');
   vm.runInContext(inline,context);if(options.project)vm.runInContext("S.projects.push({...seedData().projects[0],apps:[],refs:[],reviews:{},findings:[],flags:{},gaps:{}})",context);vm.runInContext(fs.readFileSync(new URL('../src/real-data.js',import.meta.url),'utf8'),context);
-  return {context,elements,listeners,timers,emit:(name,target,extra={})=>{for(const fn of listeners[name]||[])fn({target,...extra})},run:code=>vm.runInContext(code,context)};
+  return {context,elements,listeners,timers,storage,emit:(name,target,extra={})=>{for(const fn of listeners[name]||[])fn({target,...extra})},run:code=>vm.runInContext(code,context)};
 }
 const app={key:'ios:cn:1142110895',id:'1142110895',platform:'ios',name:'抖音',country:'cn',channel:'App Store',version:'41.4.0',sourceUrl:'https://apps.apple.com/cn/app/id1142110895',sourceName:'Apple App Store 公开接口',lastSuccessAt:new Date().toISOString(),lastAttemptAt:new Date().toISOString(),nextCheckAt:new Date(Date.now()+3600000).toISOString(),status:'ok',versions:[]};
 test('type then save resolves real identity, registers monitoring and shows app in project without inventing research',async()=>{
@@ -130,4 +130,50 @@ test('Chinese input composition does not schedule upstream searches before the w
  const f=frontend(async()=>Response.json({apps:[]}));f.run("ACT['project-record-form']({dataset:{pid:'pa'}})");
  const input={id:'rf-app',dataset:{bind:'modal.d.appName'},value:"票xin'qiu"};f.emit('input',input,{isComposing:true});assert.equal(f.timers.size,0);
  input.value='票星球';f.emit('compositionend',input);assert.equal(f.timers.size,1);f.emit('input',input,{isComposing:false});assert.equal(f.timers.size,1);
+});
+
+
+function legacyRetiredState(mixed=false){
+ const f=frontend(async()=>Response.json({apps:[]}),{project:false});
+ f.run(`S=emptyData();delete S.retiredSampleCleanup;
+ S.apps.push({id:'old-nio',name:'蔚来',platform:'Android',channel:'应用宝',store:[{v:'1.0.0',d:'2026-12-06'}]});
+ S.records.push({id:'old-nio-record',app:'old-nio',scene:'home',version:'1.0.0',date:'2026-12-06',shots:[{kind:'img',src:'retired.png'}],insight:'旧样本'});
+ S.projects.push({...seedData().projects[0],id:'old-nio-project',name:'蔚来',apps:[{id:'old-nio',scenes:['home']}],refs:[{rid:'old-nio-record',scene:'home',active:true}],reviews:{'old-nio-record':{state:'pending'}},findings:[{id:'old-nio-finding',apps:['old-nio'],rids:['old-nio-record']}],flags:{'old-nio|home':true},gaps:{'old-nio|home':true}});`);
+ if(mixed){f.context.row=app;f.run(`const kept=recordApp({appName:row.name,platform:'iOS',version:row.version,date:'2026-12-06',remote:row});
+ S.records.push({id:'keep-record',app:kept.id,scene:'home',version:row.version,date:'2026-12-06',shots:[{kind:'img',src:'keep.png'}],insight:'保留的洞察'});
+ S.projects.push({...S.projects[0],id:'mixed-project',name:'保留混合研究',apps:[{id:'old-nio',scenes:['home']},{id:kept.id,scenes:['home']}],refs:[...S.projects[0].refs,{rid:'keep-record',scene:'home',active:true}],reviews:{'old-nio-record':{state:'pending'},'keep-record':{state:'adopted',final:'保留结论'}},findings:[...S.projects[0].findings,{id:'mixed-finding',apps:['old-nio',kept.id],rids:['old-nio-record','keep-record']}],flags:{'old-nio|home':true,[kept.id+'|home']:true},gaps:{'old-nio|home':true}});
+ S.projects.push({...S.projects[0],id:'empty-user-project',name:'用户创建的空项目',apps:[],refs:[],reviews:{},findings:[],flags:{},gaps:{}});`)}
+ return f.run('JSON.stringify(S)');
+}
+test('first visit to GitHub Pages has no projects or apps and never auto-imports the server catalog',async()=>{
+ let calls=0;const f=frontend(async()=>{calls++;return Response.json({apps:[{...app,name:'蔚来'}]})},{project:false,pathname:'/User-Experience-Insight-Radar-for-Competing-Products/',hostname:'fcao0453.github.io'});
+ await new Promise(setImmediate);assert.equal(calls,0);assert.equal(f.run('S.apps.length+S.records.length+S.projects.length'),0);
+ assert.doesNotMatch(f.run('sidebar(route())+viewHome()+viewArchiveIndex()'),/蔚来/);assert.equal(f.run('S.demoVisible'),false);
+});
+test('old saved retired product, walkthroughs, reviews and its empty project are cleaned on upgrade',()=>{
+ const raw=legacyRetiredState(),storage={'jingpin-fuchatai-v1':raw};
+ const f=frontend(async()=>Response.json({apps:[]}),{project:false,storage});
+ assert.equal(f.run('S.apps.length+S.records.length+S.projects.length'),0);assert.equal(f.run('S.retiredSampleCleanup'),1);
+ assert.equal(storage['jingpin-fuchatai-v1'],raw);assert(storage[f.run('LS_KEY')]);
+ f.run('load()');assert.equal(f.run('S.apps.length+S.records.length+S.projects.length'),0);
+});
+test('retired cleanup preserves other products, screenshots, mixed project research and user-created empty projects',()=>{
+ const storage={'jingpin-fuchatai-v1':legacyRetiredState(true)},f=frontend(async()=>Response.json({apps:[]}),{project:false,storage});
+ assert.equal(f.run('S.apps.length'),1);assert.equal(f.run('S.apps[0].name'),'抖音');assert.equal(f.run('S.records.length'),1);
+ assert.equal(f.run('S.records[0].shots[0].src'),'keep.png');assert.equal(f.run('S.records[0].insight'),'保留的洞察');
+ assert.equal(f.run('S.projects.length'),2);assert(f.run("!!PROJ('empty-user-project')"));assert.equal(f.run("PROJ('mixed-project').apps.length"),1);
+ assert.equal(f.run("PROJ('mixed-project').refs[0].rid"),'keep-record');assert.equal(f.run("PROJ('mixed-project').reviews['keep-record'].final"),'保留结论');
+ assert.equal(f.run("PROJ('mixed-project').findings.length"),1);assert.equal(f.run("PROJ('mixed-project').findings[0].rids.join(',')"),'keep-record');
+ assert.equal(f.run("Object.keys(PROJ('mixed-project').flags).length"),1);assert.equal(f.run("Object.keys(PROJ('mixed-project').gaps).length"),0);
+});
+test('retired sample migration runs once and does not become a permanent ban on user-entered research',()=>{
+ const f=frontend(async()=>Response.json({apps:[]}),{project:false});
+ f.run("recordApp({appName:'蔚来',platform:'Android',channel:'应用宝',version:'2.0.0',date:todayISO()});save(true);load()");
+ assert.equal(f.run('S.apps.length'),1);assert.equal(f.run('S.apps[0].name'),'蔚来');
+});
+test('GitHub Pages storage is isolated by project path and index.html shares its directory storage',()=>{
+ const storage={},f=frontend(async()=>Response.json({apps:[]}),{project:false,storage,pathname:'/guanwei/'});f.context.row=app;
+ f.run("recordApp({appName:row.name,platform:'iOS',version:row.version,date:todayISO(),remote:row});save(true)");
+ const same=frontend(async()=>Response.json({apps:[]}),{project:false,storage,pathname:'/guanwei/index.html'});assert.equal(same.run('S.apps.length'),1);
+ const other=frontend(async()=>Response.json({apps:[]}),{project:false,storage,pathname:'/another-project/'});assert.equal(other.run('S.apps.length+S.projects.length'),0);
 });
