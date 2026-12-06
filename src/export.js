@@ -2,11 +2,48 @@
 function deliveryRows(p){
   const seen=new Set();return projectWalkGroups(p).flatMap(g=>g.rows.filter(x=>x.r).map(x=>({r:x.r,app:g.app}))).filter(({r})=>{if(seen.has(r.id))return false;seen.add(r.id);return true}).map(({r,app})=>({r,app,insight:recordInsight(r),remarks:[r.remarks||'',`场景：${SC(r.scene)}`,`平台：${r.platform} · 渠道：${r.channel||'未记录'}`,`采集：${r.date} · ${r.author||'未记录采集人'}`,r.noChange?'复查后未发现明显变化':'',r.demo?'演示数据':''].filter(Boolean).join('\n')}));
 }
-function downloadDelivery(data,name,type){const url=URL.createObjectURL(new Blob([data],{type}));const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
+const EXCEL_MIME='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+function isDeliveryDownload(){return /^#delivery-download=[a-zA-Z0-9-]+$/.test(location.hash)}
+function embeddedDelivery(){try{return window.self!==window.top}catch{return true}}
+function downloadDelivery(url,name){const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);try{a.click()}finally{setTimeout(()=>a.remove(),1000)}}
+function openDeliveryWindow(M,name){
+  const bytes=M.excelData,token=crypto.randomUUID(),destination=new URL(location.href);destination.hash='delivery-download='+token;
+  let child,timer;
+  const cleanup=()=>{clearTimeout(timer);window.removeEventListener('message',receive)};
+  const receive=event=>{
+    if(event.origin!==location.origin||event.source!==child||event.data?.type!=='guanwei-delivery-ready'||event.data.token!==token)return;
+    child.postMessage({type:'guanwei-delivery-file',token,name,bytes},location.origin);cleanup();
+  };
+  window.addEventListener('message',receive);
+  child=window.open(destination.href,'_blank');
+  if(!child){cleanup();throw Error('独立下载页被拦截，请允许此页面打开弹出窗口后重试')}
+  timer=setTimeout(()=>{cleanup();if(UI.modal===M){M.err='下载页未能接收文件，请保持当前页面打开，允许弹出窗口后重试。';renderModal()}},30000);
+  M.downloadInWindow=true;
+}
+function initDeliveryDownload(){
+  const token=location.hash.slice('#delivery-download='.length),opener=window.opener;
+  document.getElementById('side').hidden=true;
+  document.getElementById('main').innerHTML='<div class="wrap"><h1>下载 Excel 表格</h1><p id="delivery-status" role="status">正在接收本地生成的表格，请保持原页面打开…</p><p id="delivery-name"></p><a id="delivery-save" class="btn pri" hidden>下载 Excel</a></div>';
+  const status=document.getElementById('delivery-status'),link=document.getElementById('delivery-save');
+  let timer;
+  const receive=event=>{
+    if(event.origin!==location.origin||event.source!==opener||event.data?.type!=='guanwei-delivery-file'||event.data.token!==token)return;
+    const data=event.data;if(!(data.bytes instanceof Uint8Array)||!data.bytes.length)return;
+    clearTimeout(timer);window.removeEventListener('message',receive);
+    link.href=URL.createObjectURL(new Blob([data.bytes],{type:EXCEL_MIME}));link.download=String(data.name||'观微调研.xlsx');link.hidden=false;
+    document.getElementById('delivery-name').textContent=link.download;
+    status.textContent='表格已准备好。若未自动下载，请点击「下载 Excel」。表格与截图仅在浏览器窗口之间传递。';
+    window.addEventListener('pagehide',()=>URL.revokeObjectURL(link.href),{once:true});link.click();
+  };
+  if(!opener){status.textContent='请回到观微项目页重新点击「导出 Excel」，此下载页需要从项目中打开。';return}
+  window.addEventListener('message',receive);
+  timer=setTimeout(()=>{window.removeEventListener('message',receive);status.textContent='尚未收到文件，请回到原页面重新导出，并保持原页面打开。'},30000);
+  opener.postMessage({type:'guanwei-delivery-ready',token},location.origin);
+}
 function exportName(p){return `${p.group}-${p.name}-${todayISO()}`.replace(/[\\/:*?"<>|]/g,'_')}
 function xmlText(t){return String(t??'').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]))}
 function wrapDelivery(t,width){return String(t||'—').split('\n').flatMap(line=>{const chunks=[];let part='',len=0;for(const char of line){const n=char.charCodeAt(0)>255?1:.55;if(len+n>width){chunks.push(part);part='';len=0}part+=char;len+=n}chunks.push(part);return chunks})}
-function deliveryPng(shot,app){return new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>{try{const scale=Math.min(1,800/img.width);const canvas=document.createElement('canvas');canvas.width=Math.round(img.width*scale);canvas.height=Math.round(img.height*scale);const c=canvas.getContext('2d');c.fillStyle='#fff';c.fillRect(0,0,canvas.width,canvas.height);c.drawImage(img,0,0,canvas.width,canvas.height);resolve({data:canvas.toDataURL('image/png').split(',')[1],width:canvas.width,height:canvas.height})}catch(e){reject(e)}};img.onerror=()=>reject(new Error('截图无法读取，请检查截图后重试'));img.src=shotSrc(shot,app)})}
+function deliveryPng(shot,app){return new Promise((resolve,reject)=>{const img=new Image();const finish=(error,result)=>{clearTimeout(timer);img.onload=null;img.onerror=null;error?reject(error):resolve(result)};const timer=setTimeout(()=>finish(new Error('截图读取超时，请检查截图后重试')),15000);img.onload=()=>{try{if(!img.width||!img.height)throw new Error('截图尺寸无效');const scale=Math.min(1,800/img.width);const canvas=document.createElement('canvas');canvas.width=Math.round(img.width*scale);canvas.height=Math.round(img.height*scale);const c=canvas.getContext('2d');if(!c)throw new Error('当前浏览器无法处理截图');c.fillStyle='#fff';c.fillRect(0,0,canvas.width,canvas.height);c.drawImage(img,0,0,canvas.width,canvas.height);finish(null,{data:canvas.toDataURL('image/png').split(',')[1],width:canvas.width,height:canvas.height})}catch(e){finish(e)}};img.onerror=()=>finish(new Error('截图无法读取，请检查截图后重试'));img.src=shotSrc(shot,app)})}
 async function prepareDelivery(rows){return Promise.all(rows.map(async row=>({...row,images:await Promise.all((row.r.shots||[]).map(s=>deliveryPng(s,row.app)))})))}
 async function excelDelivery(p,rows){
   const zip=new JSZip(),ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main',rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -39,12 +76,12 @@ function figmaDelivery(p,rows){
   rows.forEach(row=>{const insight=wrapDelivery(row.insight,28),remarks=wrapDelivery(row.remarks,22),ht=Math.max(280,Math.max(insight.length,remarks.length)*23+28);parts.push(`<rect x="24" y="${y}" width="${xs.at(-1)-24}" height="${ht}" fill="#ffffff" stroke="#d9ddd4"/>`);widths.forEach((w,i)=>{if(i)parts.push(`<path d="M${xs[i]} ${y}v${ht}" stroke="#d9ddd4"/>`)});parts.push(text(xs[0]+12,y+27,row.app.name),text(xs[1]+12,y+27,row.r.version));if(!row.images.length)parts.push(text(xs[2]+12,y+27,'无截图'));row.images.forEach((im,j)=>{const w=Math.min(114,im.width*250/im.height),h=w*im.height/im.width;parts.push(`<image x="${xs[2]+12+j*130}" y="${y+12}" width="${w}" height="${h}" href="data:image/png;base64,${im.data}" xlink:href="data:image/png;base64,${im.data}"/>`)});insight.forEach((t,i)=>parts.push(text(xs[3]+12,y+27+i*23,t)));remarks.forEach((t,i)=>parts.push(text(xs[4]+12,y+27+i*23,t,14)));y+=ht;});
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${xs.at(-1)+24}" height="${y+24}" viewBox="0 0 ${xs.at(-1)+24} ${y+24}"><rect width="100%" height="100%" fill="#f4f5f2"/>${parts.join('')}</svg>`;
 }
-function releaseDelivery(M){if(M&&M.excelUrl){URL.revokeObjectURL(M.excelUrl);delete M.excelUrl}}
+function releaseDelivery(M){if(M){if(M.excelUrl)URL.revokeObjectURL(M.excelUrl);delete M.excelUrl;delete M.excelData;delete M.svg}}
 async function prepareDeliveryExport(M){
   if(!M||M.type!=='export'||M.preparing)return;
   const source=deliveryRows(PROJ(M.pid));if(!source.length)return;
   M.preparing=true;M.preparationFailed=false;M.err=null;renderModal();
-  try{const p=PROJ(M.pid),rows=await prepareDelivery(source);const svg=figmaDelivery(p,rows);const excel=await excelDelivery(p,rows);if(UI.modal!==M)return;releaseDelivery(M);M.svg=svg;M.excelData=excel;M.excelUrl=URL.createObjectURL(new Blob([excel],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));M.preparing=false;renderModal()}
+  try{const p=PROJ(M.pid),rows=await prepareDelivery(source);const svg=figmaDelivery(p,rows);const excel=await excelDelivery(p,rows);if(UI.modal!==M)return;releaseDelivery(M);M.svg=svg;M.excelData=excel;M.excelUrl=URL.createObjectURL(new Blob([excel],{type:EXCEL_MIME}));M.preparing=false;renderModal()}
   catch(e){if(UI.modal===M){M.preparing=false;M.preparationFailed=true;M.err=e.message||'交付内容准备失败，请重试';renderModal()}}
 }
 function copyDeliverySvg(svg){
@@ -59,7 +96,7 @@ function copyDeliverySvg(svg){
 }
 function runDelivery(t){
   const M=UI.modal;if(!M||M.type!=='export'||M.busy)return;
-  if(t.dataset.format==='excel'){if(!M.excelData)return;downloadDelivery(M.excelData,exportName(PROJ(M.pid))+'.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');return}
+  if(t.dataset.format==='excel'){if(!M.excelUrl)return;try{const name=exportName(PROJ(M.pid))+'.xlsx';if(embeddedDelivery()||t.dataset.method==='window')openDeliveryWindow(M,name);else{downloadDelivery(M.excelUrl,name);M.downloadInWindow=false}M.downloadStarted=true;M.err=null}catch(e){M.err='未能发起下载：'+(e.message||'请检查浏览器下载权限')}renderModal();return}
   if(!M.svg)return;M.err=null;M.copyFallback=false;M.copied=false;
   let copying;try{copying=copyDeliverySvg(M.svg)}catch(e){copying=Promise.reject(e)}
   M.busy=true;renderModal();

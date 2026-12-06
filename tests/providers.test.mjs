@@ -5,3 +5,6 @@ test('real Apple and Tencent fixture metadata remain distinct by platform and id
 test('official links and package identities are validated; arbitrary URLs are not fetched',()=>{assert.equal(identityFromInput('https://sj.qq.com/appdetail/com.sankuai.meituan','android'),'com.sankuai.meituan');assert.equal(identityFromInput('https://evil.invalid/appdetail/com.x','android'),null);assert.throws(()=>appKey('android','../etc/passwd'));assert.equal(safeImage('http://127.0.0.1/icon'),'');assert.equal(safeImage('javascript:alert(1)'),'')});
 test('lookup selects exact package and reports source structure changes',async()=>{const app=await lookupApp('android','com.ss.android.ugc.aweme',async()=>new Response(qq));assert.equal(app.name,'抖音');await assert.rejects(()=>lookupApp('android','com.sankuai.meituan',async()=>new Response(qq)),/未找到/);assert.throws(()=>qqObjects('<html>captcha</html>'),/结构已变化/)});
 test('source errors do not fabricate data',async()=>{await assert.rejects(()=>lookupApp('ios','1142110895',async()=>new Response('blocked',{status:429})),/429/)});
+test('429 reports a concrete recovery path and does not immediately repeat the request',async()=>{
+ let calls=0;await assert.rejects(()=>lookupApp('ios','1142110895',async()=>{calls++;return new Response('limited',{status:429})}),/429.*官方商店详情链接/);assert.equal(calls,1);
+});

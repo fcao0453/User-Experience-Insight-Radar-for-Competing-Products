@@ -436,6 +436,12 @@ textarea.in{min-height:70px;resize:vertical;line-height:1.55}
 .project-menu-items button{display:block;width:100%;border:0;background:none;text-align:left;padding:7px 10px;border-radius:4px;cursor:pointer;font-size:14px}
 .project-menu-items button:hover{background:var(--sunk)}
 .project-menu-items button.danger{color:var(--st-pend)}
+.demo-example-tag{display:inline-flex;align-items:center;flex-shrink:0;background:var(--panel-2,#f0f1f2);color:var(--ink-3);border:1px solid var(--line);padding:2px 6px;border-radius:4px;font-size:12px;font-weight:400;white-space:nowrap}
+.sfoot button.demo-toggle{padding:11px 12px;background:#E8F4EE;border:1px solid #247A53;border-radius:7px;color:#1B6745;font-size:14px;font-weight:600;text-decoration:none;text-align:center;margin-top:6px}
+.sfoot button.demo-toggle:hover{background:#D6EBDF}
+.updates-empty{min-height:230px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;padding:30px 20px;text-align:center}
+.updates-empty p{font-size:16px;color:var(--ink-3)}.updates-empty .row{justify-content:center;flex-wrap:wrap;gap:12px}
+.btn.empty-create{background:#247A53;border-color:#247A53;color:#fff;padding:10px 20px}.btn.empty-demo{background:#fff;border-color:#247A53;color:#247A53;padding:10px 20px}
 </style>
 
 <div class="app"><aside class="side" id="side" aria-label="项目导航"></aside><main class="main" id="main"></main></div>
@@ -460,11 +466,48 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 function deliveryRows(p){
   const seen=new Set();return projectWalkGroups(p).flatMap(g=>g.rows.filter(x=>x.r).map(x=>({r:x.r,app:g.app}))).filter(({r})=>{if(seen.has(r.id))return false;seen.add(r.id);return true}).map(({r,app})=>({r,app,insight:recordInsight(r),remarks:[r.remarks||'',`场景：${SC(r.scene)}`,`平台：${r.platform} · 渠道：${r.channel||'未记录'}`,`采集：${r.date} · ${r.author||'未记录采集人'}`,r.noChange?'复查后未发现明显变化':'',r.demo?'演示数据':''].filter(Boolean).join('\n')}));
 }
-function downloadDelivery(data,name,type){const url=URL.createObjectURL(new Blob([data],{type}));const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
+const EXCEL_MIME='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+function isDeliveryDownload(){return /^#delivery-download=[a-zA-Z0-9-]+$/.test(location.hash)}
+function embeddedDelivery(){try{return window.self!==window.top}catch{return true}}
+function downloadDelivery(url,name){const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);try{a.click()}finally{setTimeout(()=>a.remove(),1000)}}
+function openDeliveryWindow(M,name){
+  const bytes=M.excelData,token=crypto.randomUUID(),destination=new URL(location.href);destination.hash='delivery-download='+token;
+  let child,timer;
+  const cleanup=()=>{clearTimeout(timer);window.removeEventListener('message',receive)};
+  const receive=event=>{
+    if(event.origin!==location.origin||event.source!==child||event.data?.type!=='guanwei-delivery-ready'||event.data.token!==token)return;
+    child.postMessage({type:'guanwei-delivery-file',token,name,bytes},location.origin);cleanup();
+  };
+  window.addEventListener('message',receive);
+  child=window.open(destination.href,'_blank');
+  if(!child){cleanup();throw Error('独立下载页被拦截，请允许此页面打开弹出窗口后重试')}
+  timer=setTimeout(()=>{cleanup();if(UI.modal===M){M.err='下载页未能接收文件，请保持当前页面打开，允许弹出窗口后重试。';renderModal()}},30000);
+  M.downloadInWindow=true;
+}
+function initDeliveryDownload(){
+  const token=location.hash.slice('#delivery-download='.length),opener=window.opener;
+  document.getElementById('side').hidden=true;
+  document.getElementById('main').innerHTML='<div class="wrap"><h1>下载 Excel 表格</h1><p id="delivery-status" role="status">正在接收本地生成的表格，请保持原页面打开…</p><p id="delivery-name"></p><a id="delivery-save" class="btn pri" hidden>下载 Excel</a></div>';
+  const status=document.getElementById('delivery-status'),link=document.getElementById('delivery-save');
+  let timer;
+  const receive=event=>{
+    if(event.origin!==location.origin||event.source!==opener||event.data?.type!=='guanwei-delivery-file'||event.data.token!==token)return;
+    const data=event.data;if(!(data.bytes instanceof Uint8Array)||!data.bytes.length)return;
+    clearTimeout(timer);window.removeEventListener('message',receive);
+    link.href=URL.createObjectURL(new Blob([data.bytes],{type:EXCEL_MIME}));link.download=String(data.name||'观微调研.xlsx');link.hidden=false;
+    document.getElementById('delivery-name').textContent=link.download;
+    status.textContent='表格已准备好。若未自动下载，请点击「下载 Excel」。表格与截图仅在浏览器窗口之间传递。';
+    window.addEventListener('pagehide',()=>URL.revokeObjectURL(link.href),{once:true});link.click();
+  };
+  if(!opener){status.textContent='请回到观微项目页重新点击「导出 Excel」，此下载页需要从项目中打开。';return}
+  window.addEventListener('message',receive);
+  timer=setTimeout(()=>{window.removeEventListener('message',receive);status.textContent='尚未收到文件，请回到原页面重新导出，并保持原页面打开。'},30000);
+  opener.postMessage({type:'guanwei-delivery-ready',token},location.origin);
+}
 function exportName(p){return `${p.group}-${p.name}-${todayISO()}`.replace(/[\\/:*?"<>|]/g,'_')}
 function xmlText(t){return String(t??'').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]))}
 function wrapDelivery(t,width){return String(t||'—').split('\n').flatMap(line=>{const chunks=[];let part='',len=0;for(const char of line){const n=char.charCodeAt(0)>255?1:.55;if(len+n>width){chunks.push(part);part='';len=0}part+=char;len+=n}chunks.push(part);return chunks})}
-function deliveryPng(shot,app){return new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>{try{const scale=Math.min(1,800/img.width);const canvas=document.createElement('canvas');canvas.width=Math.round(img.width*scale);canvas.height=Math.round(img.height*scale);const c=canvas.getContext('2d');c.fillStyle='#fff';c.fillRect(0,0,canvas.width,canvas.height);c.drawImage(img,0,0,canvas.width,canvas.height);resolve({data:canvas.toDataURL('image/png').split(',')[1],width:canvas.width,height:canvas.height})}catch(e){reject(e)}};img.onerror=()=>reject(new Error('截图无法读取，请检查截图后重试'));img.src=shotSrc(shot,app)})}
+function deliveryPng(shot,app){return new Promise((resolve,reject)=>{const img=new Image();const finish=(error,result)=>{clearTimeout(timer);img.onload=null;img.onerror=null;error?reject(error):resolve(result)};const timer=setTimeout(()=>finish(new Error('截图读取超时，请检查截图后重试')),15000);img.onload=()=>{try{if(!img.width||!img.height)throw new Error('截图尺寸无效');const scale=Math.min(1,800/img.width);const canvas=document.createElement('canvas');canvas.width=Math.round(img.width*scale);canvas.height=Math.round(img.height*scale);const c=canvas.getContext('2d');if(!c)throw new Error('当前浏览器无法处理截图');c.fillStyle='#fff';c.fillRect(0,0,canvas.width,canvas.height);c.drawImage(img,0,0,canvas.width,canvas.height);finish(null,{data:canvas.toDataURL('image/png').split(',')[1],width:canvas.width,height:canvas.height})}catch(e){finish(e)}};img.onerror=()=>finish(new Error('截图无法读取，请检查截图后重试'));img.src=shotSrc(shot,app)})}
 async function prepareDelivery(rows){return Promise.all(rows.map(async row=>({...row,images:await Promise.all((row.r.shots||[]).map(s=>deliveryPng(s,row.app)))})))}
 async function excelDelivery(p,rows){
   const zip=new JSZip(),ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main',rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -497,12 +540,12 @@ function figmaDelivery(p,rows){
   rows.forEach(row=>{const insight=wrapDelivery(row.insight,28),remarks=wrapDelivery(row.remarks,22),ht=Math.max(280,Math.max(insight.length,remarks.length)*23+28);parts.push(`<rect x="24" y="${y}" width="${xs.at(-1)-24}" height="${ht}" fill="#ffffff" stroke="#d9ddd4"/>`);widths.forEach((w,i)=>{if(i)parts.push(`<path d="M${xs[i]} ${y}v${ht}" stroke="#d9ddd4"/>`)});parts.push(text(xs[0]+12,y+27,row.app.name),text(xs[1]+12,y+27,row.r.version));if(!row.images.length)parts.push(text(xs[2]+12,y+27,'无截图'));row.images.forEach((im,j)=>{const w=Math.min(114,im.width*250/im.height),h=w*im.height/im.width;parts.push(`<image x="${xs[2]+12+j*130}" y="${y+12}" width="${w}" height="${h}" href="data:image/png;base64,${im.data}" xlink:href="data:image/png;base64,${im.data}"/>`)});insight.forEach((t,i)=>parts.push(text(xs[3]+12,y+27+i*23,t)));remarks.forEach((t,i)=>parts.push(text(xs[4]+12,y+27+i*23,t,14)));y+=ht;});
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${xs.at(-1)+24}" height="${y+24}" viewBox="0 0 ${xs.at(-1)+24} ${y+24}"><rect width="100%" height="100%" fill="#f4f5f2"/>${parts.join('')}</svg>`;
 }
-function releaseDelivery(M){if(M&&M.excelUrl){URL.revokeObjectURL(M.excelUrl);delete M.excelUrl}}
+function releaseDelivery(M){if(M){if(M.excelUrl)URL.revokeObjectURL(M.excelUrl);delete M.excelUrl;delete M.excelData;delete M.svg}}
 async function prepareDeliveryExport(M){
   if(!M||M.type!=='export'||M.preparing)return;
   const source=deliveryRows(PROJ(M.pid));if(!source.length)return;
   M.preparing=true;M.preparationFailed=false;M.err=null;renderModal();
-  try{const p=PROJ(M.pid),rows=await prepareDelivery(source);const svg=figmaDelivery(p,rows);const excel=await excelDelivery(p,rows);if(UI.modal!==M)return;releaseDelivery(M);M.svg=svg;M.excelData=excel;M.excelUrl=URL.createObjectURL(new Blob([excel],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));M.preparing=false;renderModal()}
+  try{const p=PROJ(M.pid),rows=await prepareDelivery(source);const svg=figmaDelivery(p,rows);const excel=await excelDelivery(p,rows);if(UI.modal!==M)return;releaseDelivery(M);M.svg=svg;M.excelData=excel;M.excelUrl=URL.createObjectURL(new Blob([excel],{type:EXCEL_MIME}));M.preparing=false;renderModal()}
   catch(e){if(UI.modal===M){M.preparing=false;M.preparationFailed=true;M.err=e.message||'交付内容准备失败，请重试';renderModal()}}
 }
 function copyDeliverySvg(svg){
@@ -517,7 +560,7 @@ function copyDeliverySvg(svg){
 }
 function runDelivery(t){
   const M=UI.modal;if(!M||M.type!=='export'||M.busy)return;
-  if(t.dataset.format==='excel'){if(!M.excelData)return;downloadDelivery(M.excelData,exportName(PROJ(M.pid))+'.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');return}
+  if(t.dataset.format==='excel'){if(!M.excelUrl)return;try{const name=exportName(PROJ(M.pid))+'.xlsx';if(embeddedDelivery()||t.dataset.method==='window')openDeliveryWindow(M,name);else{downloadDelivery(M.excelUrl,name);M.downloadInWindow=false}M.downloadStarted=true;M.err=null}catch(e){M.err='未能发起下载：'+(e.message||'请检查浏览器下载权限')}renderModal();return}
   if(!M.svg)return;M.err=null;M.copyFallback=false;M.copied=false;
   let copying;try{copying=copyDeliverySvg(M.svg)}catch(e){copying=Promise.reject(e)}
   M.busy=true;renderModal();
@@ -703,9 +746,28 @@ const UI={manage:{},filters:{},branch:{},ab:{},archScene:{},editing:{},focus:nul
 function load(){
   let raw=null; try{raw=localStorage.getItem(LS_KEY)}catch(e){}
   if(raw){try{S=JSON.parse(raw);if(S&&S.v===1){UI.savedAt=S._savedAt||null;if(migrate())save(true);return}}catch(e){}}
-  S=seedData(); migrate(); save(true);
+  S=emptyData(); migrate(); save(true);
+}
+function emptyData(){const {scenes}=seedData();return {v:1,seededAt:todayISO(),scenes,apps:[],records:[],projects:[],demoSchema:1,demoVisible:false}}
+function removeDemoData(legacy=false){
+  const appIds=new Set(S.apps.filter(a=>a.demo||a.demoScope).map(a=>a.id));
+  const recordIds=new Set(S.records.filter(r=>r.demo||r.demoScope||appIds.has(r.app)).map(r=>r.id));
+  S.apps=S.apps.filter(a=>!appIds.has(a.id));S.records=S.records.filter(r=>!recordIds.has(r.id));
+  S.projects=S.projects.filter(p=>!p.demoScope).filter(p=>!(legacy&&['pa','pb'].includes(p.id)&&!p.apps.some(a=>!appIds.has(a.id))&&!p.refs.some(f=>!recordIds.has(f.rid))));
+  for(const p of S.projects){p.apps=p.apps.filter(a=>!appIds.has(a.id));p.refs=p.refs.filter(f=>!recordIds.has(f.rid));for(const id of recordIds)delete p.reviews[id];p.findings=(p.findings||[]).filter(f=>!f.demo&&!f.demoScope).map(f=>({...f,rids:f.rids.filter(id=>!recordIds.has(id)),apps:f.apps.filter(id=>!appIds.has(id))}));for(const field of ['flags','gaps'])for(const key of Object.keys(p[field]||{}))if(appIds.has(key.split('|')[0]))delete p[field][key]}
+  S.demoVisible=false;
+}
+function showDemoData(){
+  removeDemoData();const demo=seedData(), ids=new Set([...demo.apps,...demo.records,...demo.projects,...demo.projects.flatMap(p=>p.findings)].map(x=>x.id));
+  // Namespace all fixture references so real projects and records cannot collide.
+  const remap=x=>typeof x==='string'?(ids.has(x)?'demo'+x:x.includes('|')?x.split('|').map(v=>ids.has(v)?'demo'+v:v).join('|'):x):Array.isArray(x)?x.map(remap):x&&typeof x==='object'?Object.fromEntries(Object.entries(x).map(([k,v])=>[ids.has(k)?'demo'+k:k.includes('|')?remap(k):k,remap(v)])):x;
+  const apps=remap(demo.apps),records=remap(demo.records),project=remap(demo.projects[0]);
+  for(const a of apps)a.demoScope=true;for(const r of records)r.demoScope=true;project.demoScope=true;project.title='银行产品首页';
+  S.apps.push(...apps);S.records.push(...records);S.projects.push(project);S.demoVisible=true;
 }
 function migrate(){let ch=false;
+  if(!S.demoSchema){removeDemoData(true);S.demoSchema=1;ch=true}
+
   S.apps.forEach(a=>{if(!a.created){a.created=appCreatedAt(a);ch=true}});
   if(!Array.isArray(S.sceneTags)){S.sceneTags=S.scenes.slice(0,6).map(x=>x.name);ch=true}
   S.projects.forEach(p=>{if(!p.seen){p.seen={};ch=true}});
@@ -742,7 +804,7 @@ function recordMissing(r){
 }
 function appScenes(a){return [...new Set([...S.records.filter(r=>r.app===a.id).map(r=>r.scene),...S.projects.flatMap(p=>projScenes(p,a.id))])].filter(Boolean)}
 function needsVersionWalk(a,scene,p){const sv=storeLatest(a);if(!sv)return false;const rs=p?activeRecs(p,a.id,scene):S.records.filter(r=>r.app===a.id&&r.scene===scene);return !rs.some(r=>!recordMissing(r).length&&cmpVer(r.version,sv.v)>=0)}
-function appHasUpdate(a){const scenes=appScenes(a);return (scenes.length?scenes:[S.scenes[0]?.id]).some(scene=>needsVersionWalk(a,scene))}
+function appHasUpdate(a){if(!hasObservedUpdate(a))return false;const scenes=appScenes(a);return (scenes.length?scenes:[S.scenes[0]?.id]).some(scene=>needsVersionWalk(a,scene))}
 function appHasPending(a){return appHasUpdate(a)||appScenes(a).some(scene=>recordMissing(S.records.filter(r=>r.app===a.id&&r.scene===scene).sort(byDate)[0]).length>0)}
 function appCreatedAt(a){return a.created||[...a.store.map(x=>x.d),...S.records.filter(r=>r.app===a.id).map(r=>r.created||r.date)].filter(Boolean).sort()[0]||S.seededAt||''}
 function updateEventAt(a){const v=storeLatest(a);return v?(v.registeredAt||v.d||''):''}
@@ -778,18 +840,19 @@ function sidebar(R){
   <button class="newbtn" data-act="new-project"><span class="plus">＋</span>创建调研项目</button>
   <nav class="snav"><a href="#home" class="${R.v==='home'?'on':''}">首页 · 复查队列</a><a href="#archive" class="${['archive','compare'].includes(R.v)?'on':''}">竞品档案 <span class="tiny muted">${S.apps.length} 款</span></a></nav>
   <div class="sgroup"><div class="glabel">调研项目</div>
-  ${Object.entries(groups).map(([g,ps])=>`<div class="gname">${h(g)}</div><div class="sproj">${ps.map(p=>{const n=needCount(p),title=g+'-'+p.name;return `<div class="project-nav-row ${curP===p.id?'on':''}"><a href="#project-${p.id}" class="project-nav-link" title="${h(title)}"><span class="project-nav-name">${h(title)}</span>${n?`<span class="cnt" title="待复查 ${n} 个场景">${n}</span>`:''}</a><details class="project-menu"><summary aria-label="${h(title)} 的更多操作" title="更多操作"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></summary><div class="project-menu-items"><button type="button" data-act="project-rename" data-pid="${p.id}">重命名</button><button type="button" class="danger" data-act="project-delete" data-pid="${p.id}">删除</button></div></details></div>`}).join('')}</div>`).join('')}
+  ${Object.entries(groups).map(([g,ps])=>`<div class="gname">${h(g)}</div><div class="sproj">${ps.map(p=>{const n=needCount(p),title=p.demoScope?'银行产品首页':g+'-'+p.name;return `<div class="project-nav-row ${curP===p.id?'on':''}"><a href="#project-${p.id}" class="project-nav-link" title="${h(title)}"><span class="project-nav-name">${h(title)}</span>${p.demoScope?'<span class="demo-example-tag">演示示例</span>':''}${n?`<span class="cnt" title="待复查 ${n} 个场景">${n}</span>`:''}</a><details class="project-menu"><summary aria-label="${h(title)} 的更多操作" title="更多操作"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></summary><div class="project-menu-items"><button type="button" data-act="project-rename" data-pid="${p.id}">重命名</button><button type="button" class="danger" data-act="project-delete" data-pid="${p.id}">删除</button></div></details></div>`}).join('')}</div>`).join('')}
 
   </div>
   <div class="sfoot"><span>${UI.storeOK===false?'<i class="savedot" style="background:var(--st-pend)"></i>未能写入浏览器存储':`<i class="savedot"></i>已保存到本浏览器${t?' · '+pad2(t.getHours())+':'+pad2(t.getMinutes()):''}`}</span>
-  <span>标有「演示数据」的内容为示例；真实 App 按来源检查。AI 润色仍为模拟。</span><button data-act="reset">重置演示数据</button></div>`;
+  <span>标有「演示数据」的内容为示例；真实 App 按来源检查。AI 润色仍为模拟。</span><button class="demo-toggle" data-act="demo-toggle" aria-pressed="${!!S.demoVisible}">${S.demoVisible?'关闭演示示例':'查看演示示例'}</button></div>`;
 }
 
 // ================= 首页 =================
+function hasObservedUpdate(a){const sv=storeLatest(a);return !!sv&&((a.firstObservedVersion&&cmpVer(sv.v,a.firstObservedVersion)>0)||a.store.some(v=>cmpVer(sv.v,v.v)>0)||S.records.some(r=>r.app===a.id&&cmpVer(sv.v,r.version)>0))}
 function queueItems(){
   const map={};
-  for(const p of S.projects)for(const scenePair of pairs(p)){const a=APP(scenePair.app);if(!needsVersionWalk(a,scenePair.scene,p))continue;const k=a.id+'|'+scenePair.scene;const item=map[k]||(map[k]={app:a.id,scene:scenePair.scene,st:{...STATUS.store,key:'store',reason:`${storeLatest(a).v} 尚未完成走查`},ps:[]});item.ps.push(p)}
-  for(const a of S.apps){const scenes=appScenes(a);for(const scene of scenes.length?scenes:[S.scenes[0]?.id]){if(!scene||!needsVersionWalk(a,scene))continue;const k=a.id+'|'+scene;if(!map[k])map[k]={app:a.id,scene,st:{...STATUS.store,key:'store',reason:`${storeLatest(a).v} 尚未完成走查`},ps:[]}}}
+  for(const p of S.projects)for(const scenePair of pairs(p)){const a=APP(scenePair.app);if(!hasObservedUpdate(a)||!needsVersionWalk(a,scenePair.scene,p))continue;const k=a.id+'|'+scenePair.scene;const item=map[k]||(map[k]={app:a.id,scene:scenePair.scene,st:{...STATUS.store,key:'store',reason:`${storeLatest(a).v} 尚未完成走查`},ps:[]});item.ps.push(p)}
+  for(const a of S.apps){if(!hasObservedUpdate(a))continue;const scenes=appScenes(a);for(const scene of scenes.length?scenes:[S.scenes[0]?.id]){if(!scene||!needsVersionWalk(a,scene))continue;const k=a.id+'|'+scene;if(!map[k])map[k]={app:a.id,scene,st:{...STATUS.store,key:'store',reason:`${storeLatest(a).v} 尚未完成走查`},ps:[]}}}
   return Object.values(map).sort((a,b)=>updateEventAt(APP(b.app)).localeCompare(updateEventAt(APP(a.app)))||a.app.localeCompare(b.app));
 }
 function viewHome(){
@@ -801,7 +864,7 @@ function viewHome(){
     <div class="quick"><button data-act="new-project">创建调研项目</button><button data-act="go" data-to="archive">浏览竞品档案</button></div>
   </section>
   <section class="sec"><div class="sec-h"><h2>竞品更新</h2></div>
-    <div class="panel queue">${q.length?q.slice(0,10).map(x=>{const a=APP(x.app),sv=storeLatest(a);return `<div class="qrow">${markHTML(a)}<div><b>${h(a.name)}</b> · ${h(SC(x.scene))}<div class="tiny muted">${h(a.platform)} · ${h(a.channel)} · 商店 <span class="mono">${h(sv.v)}</span></div></div><div>${tag(x.st.key)}</div><div class="why hide-s">${h(x.st.reason)}<div class="tiny muted">${x.ps.length?'项目：'+x.ps.map(p=>h(p.group+'-'+p.name)).join('、'):'未关联项目'}</div></div><button class="btn sm" data-act="home-review" data-app="${x.app}" data-scene="${x.scene}">复查</button></div>`}).join(''):'<div class="pad muted">暂无商店新版本。</div>'}</div>
+    <div class="panel queue">${q.length?q.slice(0,10).map(x=>{const a=APP(x.app),sv=storeLatest(a);return `<div class="qrow">${markHTML(a)}<div><b>${h(a.name)}</b> · ${h(SC(x.scene))}<div class="tiny muted">${h(a.platform)} · ${h(a.channel)} · 商店 <span class="mono">${h(sv.v)}</span></div></div><div>${tag(x.st.key)}</div><div class="why hide-s">${h(x.st.reason)}<div class="tiny muted">${x.ps.length?'项目：'+x.ps.map(p=>h(p.group+'-'+p.name)).join('、'):'未关联项目'}</div></div><button class="btn sm" data-act="home-review" data-app="${x.app}" data-scene="${x.scene}">复查</button></div>`}).join(''):`<div class="updates-empty"><p>暂无更新数据</p><div class="row"><button class="btn empty-create" data-act="new-project">创建新项目</button><button class="btn empty-demo" data-act="demo-toggle">${S.demoVisible?'关闭演示示例':'查看演示示例'}</button></div></div>`}</div>
   </section>
   <section class="sec"><div class="sec-h"><h2>怎么用</h2></div>
     <div class="guide">
@@ -845,12 +908,12 @@ function recordContents(r,a,options={}){
 }
 function projectWalkGroup(p,g){
   const a=g.app,mg=UI.manage[p.id],selected=mg&&mg.includes(a.id);
-  return `<article class="panel walk-group ${selected?'walk-selected':''}" data-walk-app="${a.id}"><header class="walk-head"><div class="row">${mg?`<label class="check"><input type="checkbox" data-act="card-pick" data-pid="${p.id}" data-app="${a.id}" ${selected?'checked':''} aria-label="选择 ${h(a.name)}"></label>`:''}<a class="walk-brand" href="#archive-${a.id}" data-act="project-archive" data-app="${a.id}" aria-label="查看 ${h(a.name)} 的竞品档案">${markHTML(a,30)}<span>${h(a.name)}</span></a></div><span class="small muted">${typeof RealData!=='undefined'&&a.binding?RealData.badge(a):g.updated?'更新于 '+h(g.updated.slice(0,10)):'尚无走查记录'}</span></header>
+  return `<article class="panel walk-group ${selected?'walk-selected':''}" data-walk-app="${a.id}"><header class="walk-head"><div class="row">${mg?`<label class="check"><input type="checkbox" data-act="card-pick" data-pid="${p.id}" data-app="${a.id}" ${selected?'checked':''} aria-label="选择 ${h(a.name)}"></label>`:''}<a class="walk-brand" href="#archive-${a.id}" data-act="project-archive" data-app="${a.id}" aria-label="查看 ${h(a.name)} 的竞品档案">${markHTML(a,30)}<span>${h(a.name)}</span></a></div><span class="small muted">${typeof RealData!=='undefined'&&!a.demo?RealData.badge(a):g.updated?'更新于 '+h(g.updated.slice(0,10)):'尚无走查记录'}</span></header>
   ${g.rows.map(({scene,st,r})=>`<section class="walk-scene" data-walk-scene="${scene}">${r?`<div class="compact-body" id="tl-${r.id}">${recordContents(r,a,{scene,st})}</div>`:`<div class="walk-empty"><div class="row"><span class="chip">${h(SC(scene))}</span><span class="tag ${st.cls}">${h(st.label)}</span></div><p>尚无「${h(SC(scene))}」的走查记录。</p><p class="small muted">点击列表标题右侧的「新增走查」上传截图并填写洞察，或从档案引用当前场景记录。</p><button class="btn sm" data-act="ref-picker" data-pid="${p.id}" data-app="${a.id}" data-scene="${scene}">从档案引用</button></div>`}</section>`).join('')}</article>`;
 }
 function viewProject(p){
   const today=todayISO();
-  const ups=[];p.apps.forEach(e=>{const a=APP(e.id);if(!a)return;const sv=storeLatest(a);if(!sv)return;const d=daysBetween(sv.d,today);if(d>=0&&d<=30&&projScenes(p,e.id).some(scene=>needsVersionWalk(a,scene,p)))ups.push({a,s:sv})});
+  const ups=[];p.apps.forEach(e=>{const a=APP(e.id);if(!a)return;const sv=storeLatest(a);if(!sv)return;const d=daysBetween(sv.d,today);if(hasObservedUpdate(a)&&d>=0&&d<=30&&projScenes(p,e.id).some(scene=>needsVersionWalk(a,scene,p)))ups.push({a,s:sv})});
   ups.sort((x,y)=>updateEventAt(y.a).localeCompare(updateEventAt(x.a)));
   const ps=pairs(p); const todo=ps.filter(x=>x.st.key==='store'||x.st.key==='pend').sort((a,b)=>a.st.rank-b.st.rank);
   const conf=p.findings.filter(f=>f.status==='confirmed').sort((a,b)=>(b.confirmed||'')>(a.confirmed||'')?1:-1);
@@ -859,7 +922,7 @@ function viewProject(p){
   const excluded=p.refs.filter(f=>!f.active&&REC(f.rid));
   return `<div class="wrap">
   <div class="crumb"><a href="#home">首页</a>/<span>${h(p.group)}</span>/<span>${h(p.name)}</span></div>
-  <div class="phead"><div style="min-width:0"><h1>${h(p.group)}-${h(p.name)}</h1>
+  <div class="phead"><div style="min-width:0"><h1>${p.demoScope?'银行产品首页':h(p.group)+'-'+h(p.name)} ${p.demoScope?'<span class="demo-example-tag">演示示例</span>':''}</h1>
     <div class="row small" style="margin-top:8px"><span class="chip">产品类型：${h(p.group)}</span>${p.scenes.map(s=>`<span class="chip">场景：${h(SC(s))}</span>`).join('')}</div>
     ${p.origin?`<p class="small muted" style="margin-top:6px">来源：${h(p.origin.note)}${PROJ(p.origin.from)?`（<a href="#project-${p.origin.from}">查看来源项目</a>）`:'（来源项目已删除）'}</p>`:''}
   </div><div class="acts"><button class="btn" data-act="project-settings" data-pid="${p.id}">编辑项目范围</button><button class="btn" data-act="store-form">登记商店更新（模拟）</button><button class="btn feature-off" disabled aria-disabled="true">结论汇总 <span class="soon">即将推出</span></button><button class="btn export-primary" data-act="project-export" data-pid="${p.id}" aria-label="导出调研成果"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 15v5h14v-5"/></svg><span>导出</span></button></div></div>
@@ -889,7 +952,7 @@ function viewModule(p,a){
   const unrev=recs.filter(r=>!p.reviews[r.id]).length;
   return `<div class="wrap">
   <div class="crumb"><a href="#home">首页</a>/<a href="#project-${p.id}">${h(p.group)}-${h(p.name)}</a>/<span>${h(a.name)}</span></div>
-  <div class="phead"><div class="row" style="gap:12px">${markHTML(a,40)}<div><h1>${h(a.name)} <span class="muted small" style="font-weight:400">竞品模块</span></h1><div class="cond"><span>平台 <b>${h(a.platform)}</b></span><span>渠道 <b>${h(a.channel)}</b></span><span>商店最新 <b>${h(sv.v)}</b>（${md(sv.d)}）</span>${a.demo?DEMO:''}${typeof RealData!=='undefined'&&a.binding?RealData.badge(a):''}</div></div></div>
+  <div class="phead"><div class="row" style="gap:12px">${markHTML(a,40)}<div><h1>${h(a.name)} <span class="muted small" style="font-weight:400">竞品模块</span></h1><div class="cond"><span>平台 <b>${h(a.platform)}</b></span><span>渠道 <b>${h(a.channel)}</b></span><span>商店最新 <b>${h(sv.v)}</b>（${md(sv.d)}）</span>${a.demo?DEMO:''}${typeof RealData!=='undefined'&&!a.demo?RealData.badge(a):''}</div></div></div>
   <div class="acts"><button class="btn" data-act="go" data-to="archive-${a.id}">完整档案与时间线</button><button class="btn" data-act="go" data-to="compare-${a.id}" data-scene="${cur||''}">并排对比</button><button class="btn" data-act="${a.binding?'real-check':'store-form'}" data-app="${a.id}">${a.binding?'检查商店更新':'登记商店更新（模拟）'}</button></div></div>
   ${scs.length?`<div class="tabs" role="tablist">${scs.map(s=>{const x=statusOf(p,a.id,s);return `<button role="tab" class="${s===cur?'on':''}" data-act="branch" data-key="${key}" data-scene="${s}">调研分支：${h(SC(s))} <span class="tag ${x.cls}">${x.label}</span></button>`}).join('')}</div>
   <div class="branchbar"><div class="small"><span class="tag ${st.cls}">${st.label}</span> <span class="muted">${h(st.reason)}</span></div>
@@ -929,7 +992,7 @@ function viewArchiveIndex(){
   <div class="phead"><div><h1>竞品档案</h1><p class="q">长期保存每款 App 的历次体验记录。项目只引用这里的记录，修改项目不会改动档案。</p></div><div class="acts"><button class="btn" data-act="store-form">登记商店更新（模拟）</button><button class="btn pri" data-act="record-form">新增记录</button></div></div>
   <nav class="filters walk-nav" aria-label="竞品档案筛选"><div class="fgroup"><span class="lab">创建时间</span>${[['desc','倒序 · 最新在前'],['asc','正序 · 最早在前']].map(([k,l])=>`<button class="fbtn ${F.order===k?'on':''}" data-act="archive-filter" data-k="order" data-v="${k}">${l}</button>`).join('')}</div><div class="fgroup walk-status"><span class="lab">状态</span>${[['all','全部'],['updated','有更新未走查'],['pending','待走查']].map(([k,l])=>`<button class="fbtn ${F.status===k?'on':''}" data-act="archive-filter" data-k="status" data-v="${k}">${l}</button>`).join('')}</div></nav>
   <div class="applist">${archiveApps().map(a=>{const rs=S.records.filter(r=>r.app===a.id).sort(byDate);const sv=storeLatest(a);const used=S.projects.filter(p=>p.refs.some(f=>REC(f.rid)&&REC(f.rid).app===a.id));const scs=[...new Set(rs.map(r=>r.scene))];
-    return `<article class="ccard" data-act="go" data-to="archive-${a.id}" tabindex="0" role="link"><div class="top">${markHTML(a)}<div style="flex:1;min-width:0"><div class="nm">${h(a.name)}</div><div class="pc">${h(a.platform)} · ${h(a.channel)}</div></div>${a.demo?DEMO:''}</div>
+    return `<article class="ccard" data-act="go" data-to="archive-${a.id}" tabindex="0" role="link"><div class="top">${markHTML(a)}<div style="flex:1;min-width:0"><div class="nm">${h(a.name)}</div><div class="pc">${h(a.platform)} · ${h(a.channel)}${typeof RealData!=='undefined'&&!a.demo?' · '+RealData.badge(a):''}</div></div>${a.demo?DEMO:''}</div>
     <div class="kv"><div><div class="k">商店最新</div><div class="v">${h(sv.v)}</div><div class="d">${md(sv.d)}</div></div><div><div class="k">体验记录</div><div class="v">${rs.length} 条</div><div class="d">${rs[0]?'最近 '+md(rs[0].date):'—'}</div></div></div>
     <div class="pad row small">${scs.map(s=>`<span class="chip">${h(SC(s))}</span>`).join('')}${appHasUpdate(a)?'<span class="tag st-store">有更新未走查</span>':appHasPending(a)?'<span class="tag st-pend">待走查</span>':''}<span class="muted">被 ${used.length} 个项目引用</span></div></article>`}).join('')||'<div class="panel pad muted">没有符合筛选条件的竞品。</div>'}</div></div>`;
 }
@@ -943,7 +1006,7 @@ function viewArchive(a){
   const ab=UI.ab[a.id]||[]; const [A,B]=[REC(ab[0]),REC(ab[1])];
   const scs=[...new Set(all.map(r=>r.scene))];
   return `<div class="wrap"><div class="crumb"><a href="#home">首页</a>/<a href="#archive">竞品档案</a>/<span>${h(a.name)}</span></div>
-  <div class="phead"><div class="row" style="gap:12px">${markHTML(a,40)}<div><h1>${h(a.name)}</h1><div class="cond"><span>平台 <b>${h(a.platform)}</b></span><span>渠道 <b>${h(a.channel)}</b></span><span>${all.length} 条记录</span>${a.demo?DEMO:''}${typeof RealData!=='undefined'&&a.binding?RealData.badge(a):''}</div></div></div>
+  <div class="phead"><div class="row" style="gap:12px">${markHTML(a,40)}<div><h1>${h(a.name)}</h1><div class="cond"><span>平台 <b>${h(a.platform)}</b></span><span>渠道 <b>${h(a.channel)}</b></span><span>${all.length} 条记录</span>${a.demo?DEMO:''}${typeof RealData!=='undefined'&&!a.demo?RealData.badge(a):''}</div></div></div>
   <div class="acts"><button class="btn" data-act="${a.binding?'real-check':'store-form'}" data-app="${a.id}">${a.binding?'检查商店更新':'登记商店更新（模拟）'}</button><button class="btn pri" data-act="record-form" data-app="${a.id}">新增记录</button></div></div>
   <div class="panel pad small"><b>商店版本</b>${a.binding?'（真实来源 · 从登记开始留存）':'（手动登记 / 演示）'}<div class="row" style="margin-top:6px">${a.store.slice().sort((x,y)=>cmpVer(y.v,x.v)).map(s=>`<span class="chip"><span class="mono">${h(s.v)}</span> · ${md(s.d)} · ${h(s.src)}</span>`).join('')}</div></div>
   <div class="cmpbar"><div class="row between"><div class="row small"><b>选两次采集并排查看：</b><span class="ablabel">A</span> ${A?`${h(SC(A.scene))} · <span class="mono">${h(A.version)}</span> · ${md(A.date)}`:'<span class="muted">未选</span>'} <span class="ablabel">B</span> ${B?`${h(SC(B.scene))} · <span class="mono">${h(B.version)}</span> · ${md(B.date)}`:'<span class="muted">未选</span>'} ${A&&B&&A.scene!==B.scene?'<span class="spec">场景不同</span>':''}</div><button class="btn pri sm" data-act="go" data-to="compare-${a.id}" ${A&&B?'':'disabled'}>并排对比</button></div>
@@ -1053,7 +1116,7 @@ function modalHTML(){
     <div class="field"><label for="rf-remarks">备注</label><textarea class="in" id="rf-remarks" data-bind="modal.d.remarks" placeholder="补充说明、待验证问题或交付备注">${h(D.remarks||'')}</textarea></div>
     ${M.err?`<div class="note warn">${h(M.err)}</div>`:''}`,
     `<span class="tiny muted">${ER?'项目中的审阅结论单独保存，不会被改写。':'编辑记录时会保留历史版本；项目中的审阅结论单独保存。'}</span><div class="row"><button class="btn" data-act="close">取消</button><button class="btn pri" data-act="rf-save">${ER?'保存修改':`保存记录${p?'并更新状态':''}`}</button></div>`,true)}
-  if(M.type==='export'){const p=PROJ(M.pid),rows=deliveryRows(p);return wrap('导出调研成果',`<p>「${h(p.group)}-${h(p.name)}」当前筛选下共有 ${rows.length} 条最新走查记录，按产品名、版本号、截图、洞察、备注五列整理。</p><div class="note">点击「导出 Excel」自动下载含截图的 .xlsx 表格。点击「复制 Figma SVG」后，切换到 Figma Design 画板，按 Ctrl+V / ⌘V 粘贴表格、截图和文字。内容与项目页当前筛选及排序一致。</div><div class="panel scroll-x"><table class="mx"><thead><tr><th>产品名</th><th>版本号</th><th>截图</th><th>洞察</th><th>备注</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${h(x.app.name)}</td><td>${h(x.r.version)}</td><td>${(x.r.shots||[]).length} 张</td><td>${h(x.insight.slice(0,70))}${x.insight.length>70?'…':''}</td><td>${h((x.r.remarks||'—').slice(0,50))}</td></tr>`).join('')||'<tr><td colspan="5">暂无记录，请先新增走查。</td></tr>'}</tbody></table></div>${M.preparing?'<p role="status">正在准备截图和交付内容，准备完成后即可下载或复制…</p>':''}${M.copied?'<p role="status">已复制，请切换到 Figma Design 画板并粘贴。</p>':''}${M.err?`<div class="note warn">${h(M.err)}${M.preparationFailed?` <button class="btn sm" data-act="export-retry">重试</button>`:''}</div>`:''}${M.copyFallback?`<div class="field"><label for="figma-copy-source">手动复制 SVG：点击下方内容，按 Ctrl+A / ⌘A，再按 Ctrl+C / ⌘C，随后粘贴到 Figma 画板。</label><textarea class="in mono" id="figma-copy-source" readonly rows="5">${h(M.svg)}</textarea></div>`:''}`,`<button class="btn" data-act="close">关闭</button><div class="row"><button class="btn" data-act="export-download" data-format="figma" ${!M.svg||M.busy?'disabled':''}>复制 Figma SVG</button>${M.excelUrl?`<a class="btn pri" href="${h(M.excelUrl)}" download="${h(exportName(p)+'.xlsx')}" aria-label="下载 Excel 表格">导出 Excel</a>`:'<button class="btn pri" disabled>导出 Excel</button>'}</div>`,true)}
+  if(M.type==='export'){const p=PROJ(M.pid),rows=deliveryRows(p);return wrap('导出调研成果',`<p>「${h(p.group)}-${h(p.name)}」当前筛选下共有 ${rows.length} 条最新走查记录，按产品名、版本号、截图、洞察、备注五列整理。</p><div class="note">点击「导出 Excel」自动下载含截图的 .xlsx 表格。点击「复制 Figma SVG」后，切换到 Figma Design 画板，按 Ctrl+V / ⌘V 粘贴表格、截图和文字。内容与项目页当前筛选及排序一致。</div><div class="panel scroll-x"><table class="mx"><thead><tr><th>产品名</th><th>版本号</th><th>截图</th><th>洞察</th><th>备注</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${h(x.app.name)}</td><td>${h(x.r.version)}</td><td>${(x.r.shots||[]).length} 张</td><td>${h(x.insight.slice(0,70))}${x.insight.length>70?'…':''}</td><td>${h((x.r.remarks||'—').slice(0,50))}</td></tr>`).join('')||'<tr><td colspan="5">暂无记录，请先新增走查。</td></tr>'}</tbody></table></div>${!rows.length?'<p role="status">当前筛选下没有可导出的走查记录，请先新增走查或调整筛选。</p>':''}${M.preparing?'<p role="status">正在准备截图和交付内容，准备完成后即可下载或复制…</p>':''}${M.copied?'<p role="status">已复制，请切换到 Figma Design 画板并粘贴。</p>':''}${M.downloadStarted?`<p role="status">${M.downloadInWindow?'已打开独立下载页，请在新页中保存 Excel，并保持当前页面打开。':'已发起下载，请查看浏览器下载列表。'}</p>`:''}${M.err?`<div class="note warn">${h(M.err)}${M.preparationFailed?` <button class="btn sm" data-act="export-retry">重试</button>`:''}</div>`:''}${M.excelUrl?'<p class="small"><button class="btn sm" data-act="export-download" data-format="excel" data-method="window">打开独立下载页</button> 内嵌预览中可通过独立页面保存文件。</p>':''}${M.copyFallback?`<div class="field"><label for="figma-copy-source">手动复制 SVG：点击下方内容，按 Ctrl+A / ⌘A，再按 Ctrl+C / ⌘C，随后粘贴到 Figma 画板。</label><textarea class="in mono" id="figma-copy-source" readonly rows="5">${h(M.svg)}</textarea></div>`:''}`,`<button class="btn" data-act="close">关闭</button><div class="row"><button class="btn" data-act="export-download" data-format="figma" ${!M.svg||M.busy?'disabled':''}>复制 Figma SVG</button><button class="btn pri" data-act="export-download" data-format="excel" ${!M.excelUrl||M.busy?'disabled':''}>导出 Excel</button></div>`,true)}
   if(M.type==='store'){const D=M.d;return wrap('登记商店更新（模拟）',`<div class="note">此入口仅用于未绑定真实商店的演示档案。真实 App 请在新增走查中匹配登记，由后台检查更新。</div>
     <div class="grid3"><div class="field"><label for="sf-app">App</label><select id="sf-app" data-bind="modal.d.app" data-rerender="1" data-on="store-app">${S.apps.filter(x=>!x.binding).map(x=>`<option value="${x.id}" ${x.id===D.app?'selected':''}>${h(x.name)}</option>`).join('')}</select></div><div class="field"><label for="sf-v">商店版本号</label><input type="text" id="sf-v" class="mono" data-bind="modal.d.v" value="${h(D.v)}"><span class="hint">当前最新：${h(storeLatest(APP(D.app)).v)}</span></div><div class="field"><label for="sf-d">上架日期</label><input type="date" id="sf-d" data-bind="modal.d.d" value="${h(D.d)}"></div></div>
     <div class="field"><label for="sf-n">版本说明摘要</label><input type="text" id="sf-n" data-bind="modal.d.note" value="${h(D.note)}" placeholder="例如：首页焕新、修复已知问题"></div>
@@ -1096,7 +1159,6 @@ function modalHTML(){
     <div class="field"><span class="flabel">在本项目中调查的场景</span><div class="row">${p.scenes.map(s=>`<label class="tgl ${D.scenes.includes(s)?'on':''}"><input type="checkbox" data-act="cn-scene" data-scene="${s}" ${D.scenes.includes(s)?'checked':''}>${h(SC(s))}</label>`).join('')}</div></div>
     <label class="check small"><input type="checkbox" data-bind="modal.d.reuse" ${D.reuse?'checked':''}>自动引用档案中同场景的最新记录，没有记录的场景标为需补采</label>${M.err?`<div class="note warn">${h(M.err)}</div>`:''}`,
     `<span></span><div class="row"><button class="btn" data-act="close">取消</button><button class="btn pri" data-act="cn-save">添加竞品</button></div>`)}
-  if(M.type==='reset') return wrap('重置演示数据',`<p>将清除你在本浏览器中新增的记录、项目、引用与审阅结果，恢复到初始演示数据。此操作无法撤销。</p>`,`<span></span><div class="row"><button class="btn" data-act="close">取消</button><button class="btn pri" data-act="reset-do">确认重置</button></div>`);
   return '';
 }
 function parseScenes(t){return [...new Set(String(t||'').split(/[、,，;；\n]+/).map(x=>x.trim()).filter(Boolean))]}
@@ -1158,8 +1220,8 @@ function compress(file){return new Promise((res,rej)=>{const fr=new FileReader()
 async function addFiles(files){if(!UI.modal||UI.modal.type!=='record')return;for(const f of files){if(!/^image\//.test(f.type))continue;try{UI.modal.d.shots.push({kind:'img',src:await compress(f)})}catch(e){toast('有一张图片无法读取，已跳过')}}renderModal()}
 function normalizedAppName(t){return String(t||'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase()}
 function findAppName(t){const n=normalizedAppName(t);return S.apps.find(a=>normalizedAppName(a.name)===n)}
-function newRecordDraft(ctx){const a=ctx.app&&APP(ctx.app);return {app:a?a.id:'',appName:a?a.name:'',scene:ctx.scene||(ctx.pid?(projectFilter(PROJ(ctx.pid)).scene==='all'?PROJ(ctx.pid).scenes[0]:projectFilter(PROJ(ctx.pid)).scene):S.scenes[0]?.id),version:a?storeLatest(a).v:'',platform:a?a.platform:'iOS',channel:a?a.channel:'App Store',date:todayISO(),author:'研究员',shots:[],noChange:false,changes:'',feeling:'',cause:'',causeSpec:true,insight:'',remarks:''}}
-function recordApp(D){let a=D.remote?(S.apps.find(x=>x.binding?.key===D.remote.key)||S.apps.find(x=>!x.binding&&normalizedAppName(x.name)===normalizedAppName(D.appName)&&x.platform===D.platform)):findAppName(D.appName);if(a){if(D.remote)RealData.apply(a,D.remote);return a}const name=D.appName.trim(),now=new Date().toISOString();a={id:uid('a'),name,mark:Array.from(name)[0],color:'#2B5A86',platform:D.platform,channel:(D.channel||'').trim(),demo:false,created:now,store:[{id:uid('s'),v:D.version,d:D.date,note:'首次走查登记',src:'走查记录',registeredAt:now}]};S.apps.push(a);if(D.remote)RealData.apply(a,D.remote);return a}
+function newRecordDraft(ctx){const a=ctx.app&&APP(ctx.app);return {app:a?a.id:'',appName:a?a.name:'',scene:ctx.scene||(ctx.pid?(projectFilter(PROJ(ctx.pid)).scene==='all'?PROJ(ctx.pid).scenes[0]:projectFilter(PROJ(ctx.pid)).scene):S.scenes[0]?.id),version:a?storeLatest(a).v:'',platform:a?a.platform:'Android',channel:a?a.channel:'应用宝',date:todayISO(),author:'研究员',shots:[],noChange:false,changes:'',feeling:'',cause:'',causeSpec:true,insight:'',remarks:''}}
+function recordApp(D){let a=D.remote?(S.apps.find(x=>x.binding?.key===D.remote.key)||S.apps.find(x=>!x.binding&&normalizedAppName(x.name)===normalizedAppName(D.appName)&&x.platform===D.platform)):S.apps.find(x=>x.id===D.app&&normalizedAppName(x.name)===normalizedAppName(D.appName)&&x.platform===D.platform)||S.apps.find(x=>normalizedAppName(x.name)===normalizedAppName(D.appName)&&x.platform===D.platform);if(a){if(D.remote)RealData.apply(a,D.remote);return a}const name=D.appName.trim(),now=new Date().toISOString();a={id:uid('a'),name,mark:Array.from(name)[0],color:'#2B5A86',platform:D.platform,channel:(D.channel||'').trim(),demo:false,created:now,store:[{id:uid('s'),v:D.version,d:D.date,note:'首次走查登记',src:'走查记录',registeredAt:now}]};S.apps.push(a);if(D.remote)RealData.apply(a,D.remote);return a}
 function syncWalkRecord(r,pid,previous){
   if(previous)S.projects.forEach(p=>p.refs.filter(f=>f.rid===r.id).forEach(f=>{f.scene=r.scene;if(!p.scenes.includes(r.scene)){f.active=false;return}let e=p.apps.find(a=>a.id===r.app);if(!e){e={id:r.app,scenes:[r.scene]};p.apps.push(e)}if(!e.scenes.includes(r.scene))e.scenes.push(r.scene)}));
   S.projects.forEach(p=>{let e=p.apps.find(a=>a.id===r.app);const direct=p.id===pid;if(direct&&!e){e={id:r.app,scenes:[r.scene]};p.apps.push(e)}if(direct&&e&&!e.scenes.includes(r.scene))e.scenes.push(r.scene);if(!p.scenes.includes(r.scene)||!e||!e.scenes.includes(r.scene))return;addRef(p,r.id,r.scene,'walkthrough');if(!recordMissing(r).length)delete p.flags[r.app+'|'+r.scene]});
@@ -1172,7 +1234,7 @@ const ACT={
 
   'project-rename'(t){const p=PROJ(t.dataset.pid);UI.modal={type:'projectRename',pid:p.id,name:p.name};render();const input=document.getElementById('project-rename-input');if(input){input.focus();input.select()}},
   'project-rename-save'(){const M=UI.modal,name=String(M.name||'').trim();if(!name){M.err='请输入项目名称';return renderModal()}const p=PROJ(M.pid);p.name=name;save();UI.modal=null;render();toast('项目已重命名')},
-  'project-delete'(t){UI.modal={type:'projectDelete',pid:t.dataset.pid};render()},
+  'project-delete'(t){if(PROJ(t.dataset.pid)?.demoScope)return ACT['demo-toggle']();UI.modal={type:'projectDelete',pid:t.dataset.pid};render()},
   'project-delete-confirm'(){const id=UI.modal.pid,R=route();S.projects=S.projects.filter(p=>p.id!==id);['manage','filters','scope','rescope'].forEach(key=>delete UI[key][id]);['branch','editing'].forEach(key=>Object.keys(UI[key]).filter(k=>k.startsWith(id+'|')).forEach(k=>delete UI[key][k]));UI.modal=null;if(UI.wiz&&UI.wiz.editPid===id)UI.wiz=null;save();if(['project','module','scope','rescope','findings','finding'].includes(R.v)&&R.a===id)go('home');render();toast('项目已删除，竞品档案已保留')},
 
   'cmp-insight-save'(t){const r=REC(t.dataset.rid),draft=UI.cmpEdits&&UI.cmpEdits[r.id];if(draft===undefined)return toast('洞察尚未修改');const value=draft.trim();if(!value)return toast('洞察不能为空');if(value===recordInsight(r)){delete UI.cmpEdits[r.id];render();return toast('洞察没有变化')}const keys=['scene','version','platform','channel','date','changes','feeling','cause','causeSpec','noChange','author','insight','remarks'];(r.history=r.history||[]).push({at:new Date().toISOString(),shots:(r.shots||[]).length,...Object.fromEntries(keys.map(k=>[k,r[k]]))});r.insight=value;r.edited=new Date().toISOString();S.projects.forEach(p=>{if(p.reviews[r.id])p.reviews[r.id].stale=true});delete UI.cmpEdits[r.id];syncWalkRecord(r,null,null);save();render();toast('洞察已保存，并同步到走查记录')},
@@ -1285,7 +1347,7 @@ const ACT={
     p.apps=p.apps.filter(e=>!ids.includes(e.id));p.refs=p.refs.filter(f=>{const r=REC(f.rid);return !r||!ids.includes(r.app)});
     [p.gaps,p.flags].forEach(o=>Object.keys(o).forEach(k=>{if(ids.includes(k.split('|')[0]))delete o[k]}));ids.forEach(id=>{if(p.seen)delete p.seen[id]});
     delete UI.manage[p.id];save();UI.modal=null;render();toast(`已从本项目移除 ${ids.length} 个竞品，档案中的 App 与记录仍保留`)},
-  'card-new'(t){const p=PROJ(t.dataset.pid);UI.modal={type:'cardnew',pid:p.id,d:{mode:S.apps.some(a=>!p.apps.some(e=>e.id===a.id))?'archive':'new',pick:[],scenes:p.scenes.slice(),reuse:true,name:'',mark:'',platform:'iOS',channel:'App Store',v:'',color:'#5B6B7A'}};renderModal()},
+  'card-new'(t){const p=PROJ(t.dataset.pid);UI.modal={type:'cardnew',pid:p.id,d:{mode:S.apps.some(a=>!p.apps.some(e=>e.id===a.id))?'archive':'new',pick:[],scenes:p.scenes.slice(),reuse:true,name:'',mark:'',platform:'Android',channel:'应用宝',v:'',color:'#5B6B7A'}};renderModal()},
   'cn-mode'(t){UI.modal.d.mode=t.dataset.v;UI.modal.err=null;renderModal()},
   'cn-pick'(t){const L=UI.modal.d.pick;const i=L.indexOf(t.dataset.app);if(i>=0)L.splice(i,1);else L.push(t.dataset.app);renderModal()},
   'cn-scene'(t){const L=UI.modal.d.scenes;const i=L.indexOf(t.dataset.scene);if(i>=0)L.splice(i,1);else L.push(t.dataset.scene);renderModal()},
@@ -1304,8 +1366,8 @@ const ACT={
       p.findings.forEach(f=>{const i=f.rids.indexOf(rid);if(i>=0){f.rids.splice(i,1);f.removed=(f.removed||0)+1}})});
     S.records=S.records.filter(x=>x.id!==rid);Object.values(UI.ab).forEach(ab=>{[0,1].forEach(i=>{if(ab[i]===rid)ab[i]=undefined})});
     save();UI.modal=null;render();toast('记录已删除，相关项目的引用与状态已更新')},
-  reset(){UI.modal={type:'reset'};renderModal()},
-  'reset-do'(){S=seedData();save();Object.assign(UI,{filters:{},branch:{},ab:{},archScene:{},editing:{},focus:null,modal:null,wiz:null,scope:{},rescope:{}});go('home');render();toast('已恢复演示数据')},
+  'demo-toggle'(){const closing=S.demoVisible;if(closing)removeDemoData();else showDemoData();Object.assign(UI,{filters:{},branch:{},ab:{},archScene:{},editing:{},manage:{},focus:null,modal:null,wiz:null,scope:{},rescope:{}});save();if(closing)go('home');render();toast(closing?'演示示例已关闭':'已加载默认演示示例')},
+
   close(){releaseDelivery(UI.modal);UI.modal=null;renderModal()},
   scrim(t,e){if(e.target===t){releaseDelivery(UI.modal);UI.modal=null;renderModal()}},
 };
@@ -1345,39 +1407,109 @@ document.addEventListener('change',e=>{
 });
 document.addEventListener('paste',e=>{if(UI.modal&&UI.modal.type==='record'){const fs=[...(e.clipboardData||{}).files||[]];if(fs.length){e.preventDefault();addFiles(fs)}}});
 
-load(); render();
+if(isDeliveryDownload())initDeliveryDownload();else{load();render()}
 
 </script>
 
 <script>
 /* Real store metadata only. Research notes and screenshots stay in the current browser. */
 (function(){
+  if(isDeliveryDownload())return;
   const hosted='https://guanwei-original-preview.cottonmite5.chatgpt.site';
   const base=location.hostname==='guanwei-original-preview.cottonmite5.chatgpt.site'?'':hosted;
   let generation=0,timer=null,request=null,refreshing=false;
   const sourcePlatform=p=>p==='iOS'||p==='iPadOS'?'ios':p==='Android'?'android':null;
-  function statusText(a){const m=a.monitor;if(!m)return a.demo?'演示数据':'未绑定真实商店';if(m.status==='error')return '检查失败：'+(m.error||'来源暂不可用');if(!m.lastSuccessAt)return '尚未成功检查';if(Date.now()-Date.parse(m.lastSuccessAt)>3*3600000)return '数据已过期，上次成功检查 '+new Date(m.lastSuccessAt).toLocaleString('zh-CN');return '上次检查 '+new Date(m.lastSuccessAt).toLocaleString('zh-CN')}
-  async function api(path,options={}){const response=await fetch(base+path,{...options,credentials:'omit',headers:{...(options.body?{'Content-Type':'application/json'}:{}),...options.headers}});const type=response.headers.get('content-type')||'';if(!type.includes('application/json'))throw Error('真实数据服务暂不可用，请使用在线版本');const body=await response.json();if(!response.ok)throw Error(body.error||'数据服务请求失败');return body}
-  function apply(a,row){a.binding={key:row.key,platform:row.platform,id:row.id,country:row.country,sourceUrl:row.sourceUrl};a.iconUrl=row.iconUrl;a.name=row.name;a.platform=row.platform==='ios'?'iOS':'Android';a.channel=row.channel;a.demo=false;a.latestObservedVersion=row.version;a.monitor={status:row.status,error:row.error||null,lastSuccessAt:row.lastSuccessAt,lastAttemptAt:row.lastAttemptAt,nextCheckAt:row.nextCheckAt};a.sourceName=row.sourceName;const history=row.versions?.length?row.versions:[{version:row.version,releasedAt:row.releasedAt,observedAt:row.lastSuccessAt,releaseNotes:row.releaseNotes,sourceUrl:row.sourceUrl}];a.store=(a.store||[]).filter(x=>x.src!=='演示数据'&&x.src!=='走查记录');for(const version of history){const value={id:'live-'+row.key+'-'+version.version,v:version.version,d:(version.releasedAt||version.observedAt||row.lastSuccessAt).slice(0,10),note:version.releaseNotes||'该来源未提供本版本更新说明',src:row.sourceName,registeredAt:version.observedAt,sourceUrl:version.sourceUrl||row.sourceUrl};const existing=a.store.find(x=>x.v===value.v);if(existing)Object.assign(existing,value);else a.store.push(value)}a.firstObservedVersion=a.firstObservedVersion||row.version;a.firstObservedAt=a.firstObservedAt||new Date().toISOString()}
-  function badge(a){return `<span class="tiny muted" title="${h(statusText(a))}">${a.binding?`<a href="${h(a.binding.sourceUrl)}" target="_blank" rel="noopener noreferrer">${h(a.channel)}</a> · `:''}${h(statusText(a))}</span>`}
-  function helper(){const M=UI.modal;if(!M||!['record','cardnew'].includes(M.type))return;const input=document.getElementById(M.type==='cardnew'?'cn-n':'rf-app');if(!input)return;let box=document.getElementById('real-app-match');if(!box){box=document.createElement('div');box.id='real-app-match';box.className='small stack';box.style.marginTop='6px';input.parentElement.appendChild(box)}const match=M.realMatch||{},D=M.d;const selected=D.remoteCandidate;box.innerHTML=selected?`<div class="row">${selected.iconUrl?`<img src="${h(selected.iconUrl)}" alt="${h(selected.name)} 图标" width="28" height="28" style="border-radius:6px">`:''}<b>${h(selected.name)}</b><span>${h(selected.channel)} · ${h(selected.version)}</span></div><span class="tiny muted">${h(selected.developer||'')} · ${h(selected.id)}</span><a href="${h(selected.sourceUrl)}" target="_blank" rel="noopener noreferrer">查看真实商店页面</a>`:match.loading?'<span role="status">正在查询真实 App 信息…</span>':match.error?`<span role="status" style="color:var(--st-pend)">${h(match.error)}</span>`:match.apps?.length?`<span>请选择要跟踪的真实 App：</span>${match.apps.map((a,i)=>`<button type="button" class="btn sm" style="display:flex;align-items:center;gap:8px;text-align:left" data-act="real-app-select" data-i="${i}">${a.iconUrl?`<img src="${h(a.iconUrl)}" alt="" width="28" height="28" style="border-radius:6px">`:''}<span>${h(a.name)}<br><span class="tiny muted">${h(a.developer)} · ${h(a.channel)} · ${h(a.version)}<br>${h(a.id)}</span></span></button>`).join('')}`:'<span class="tiny muted">输入名称后自动查询真实商店；也可粘贴 App Store／应用宝详情链接。iOS 为中国区，Android 为应用宝。</span>';
+  function statusText(a){
+    const m=a.monitor;if(!m)return a.demo?'演示数据':a.bindingError||'待核对商店身份';
+    const time=t=>t?new Date(t).toLocaleString('zh-CN'):'无';
+    if(m.readError)return '后台连接失败，保留已保存版本：'+m.readError+'；上次商店成功 '+time(m.lastSuccessAt);
+    if(m.status==='error')return '商店检查失败'+(m.failures?'（连续 '+m.failures+' 次）':'')+'：'+(m.error||'来源暂不可用')+'；保留上次成功版本，成功时间 '+time(m.lastSuccessAt)+'；下次检查不早于 '+time(m.nextCheckAt);
+    if(!m.lastSuccessAt)return '尚未成功检查';
+    if(Date.now()-Date.parse(m.lastSuccessAt)>3*3600000)return '数据已过期，上次成功检查 '+time(m.lastSuccessAt);
+    if(m.nextCheckAt&&Date.now()-Date.parse(m.nextCheckAt)>65*60000)return '后台检查延迟，上次成功 '+time(m.lastSuccessAt);
+    return '上次检查 '+time(m.lastSuccessAt);
+  }
+  async function api(path,options={}){
+    const timeout=AbortSignal.timeout(45000),signal=options.signal?AbortSignal.any([options.signal,timeout]):timeout;
+    try{const response=await fetch(base+path,{...options,signal,credentials:'omit',headers:{...(options.body?{'Content-Type':'application/json'}:{}),...options.headers}});
+      if(!(response.headers.get('content-type')||'').includes('application/json'))throw Error('真实数据服务暂不可用，请使用在线版本');
+      const body=await response.json();if(!response.ok){const error=Error(body.error||'数据服务请求失败');error.scope=body.scope;error.app=body.app;throw error}return body;
+    }catch(e){if(e.name==='TimeoutError')throw Error('后台连接超时，请稍后重试');throw e}
+  }
+  function apply(a,row){if(!row?.key||!row.version||!row.lastSuccessAt)throw Error('后台返回的真实应用数据不完整');a.binding={key:row.key,platform:row.platform,id:row.id,country:row.country,sourceUrl:row.sourceUrl};a.iconUrl=row.iconUrl;a.name=row.name;a.platform=row.platform==='ios'?'iOS':'Android';a.channel=row.channel;a.demo=false;a.latestObservedVersion=row.version;a.monitor={status:row.status,error:row.error||null,lastSuccessAt:row.lastSuccessAt,lastAttemptAt:row.lastAttemptAt,nextCheckAt:row.nextCheckAt,failures:row.failures||0,readError:null};a.sourceName=row.sourceName;const history=row.versions?.length?row.versions:[{version:row.version,releasedAt:row.releasedAt,observedAt:row.lastSuccessAt,releaseNotes:row.releaseNotes,sourceUrl:row.sourceUrl}];a.store=(a.store||[]).filter(x=>x.src!=='演示数据'&&x.src!=='走查记录');for(const version of history){const value={id:'live-'+row.key+'-'+version.version,v:version.version,d:(version.releasedAt||version.observedAt||row.lastSuccessAt).slice(0,10),note:version.releaseNotes||'该来源未提供本版本更新说明',src:row.sourceName,registeredAt:version.observedAt,sourceUrl:version.sourceUrl||row.sourceUrl};const existing=a.store.find(x=>x.v===value.v);if(existing)Object.assign(existing,value);else a.store.push(value)}a.firstObservedVersion=a.firstObservedVersion||row.version;a.firstObservedAt=a.firstObservedAt||new Date().toISOString()}
+  function badge(a){return `<span class="tiny muted" title="${h(statusText(a)+(a.monitor?.nextCheckAt?'；下次检查不早于 '+new Date(a.monitor.nextCheckAt).toLocaleString('zh-CN'):''))}">${a.binding?`<a href="${h(a.binding.sourceUrl)}" target="_blank" rel="noopener noreferrer">${h(a.channel)}</a> · `:''}${h(statusText(a))} · <a href="${a.binding?.platform==='ios'?'https://www.qimai.cn/app/baseinfo/appid/'+encodeURIComponent(a.binding.id)+'/country/cn':'https://www.qimai.cn/'}" target="_blank" rel="noopener noreferrer" title="七麦尚未完成授权接入；该链接仅供手动查看">七麦 · 待接入</a></span>`}
+  function helper(){const M=UI.modal;if(!M||!['record','cardnew'].includes(M.type))return;const input=document.getElementById(M.type==='cardnew'?'cn-n':'rf-app');if(!input)return;let box=document.getElementById('real-app-match');if(!box){box=document.createElement('div');box.id='real-app-match';box.className='small stack';box.style.marginTop='6px';input.parentElement.appendChild(box)}const match=M.realMatch||{},D=M.d;const selected=D.remoteCandidate;box.innerHTML=selected?`<div class="row">${selected.iconUrl?`<img src="${h(selected.iconUrl)}" alt="${h(selected.name)} 图标" width="28" height="28" style="border-radius:6px">`:''}<b>${h(selected.name)}</b><span>${h(selected.channel)} · ${h(selected.version)}</span></div><span class="tiny muted">${h(selected.developer||'')} · ${h(selected.id)}${selected.lastSuccessAt?' · 后台已核验，成功时间 '+h(new Date(selected.lastSuccessAt).toLocaleString('zh-CN')):''}</span><a href="${h(selected.sourceUrl)}" target="_blank" rel="noopener noreferrer">查看真实商店页面</a>`:match.loading?'<span role="status">正在查询真实 App 信息…</span>':match.error?`<span role="status" style="color:var(--st-pend)">${h(match.error)}</span>`:match.apps?.length?`<span>请选择要跟踪的真实 App：</span>${match.apps.map((a,i)=>`<button type="button" class="btn sm" style="display:flex;align-items:center;gap:8px;text-align:left" data-act="real-app-select" data-i="${i}">${a.iconUrl?`<img src="${h(a.iconUrl)}" alt="" width="28" height="28" style="border-radius:6px">`:''}<span>${h(a.name)}<br><span class="tiny muted">${h(a.developer)} · ${h(a.channel)} · ${h(a.version)}<br>${h(a.id)}</span></span></button>`).join('')}`:'<span class="tiny muted">输入名称后自动查询真实商店；也可粘贴 App Store／应用宝详情链接。iOS 为中国区，Android 为应用宝。</span>';
     const v=document.getElementById(M.type==='cardnew'?'cn-v':'rf-v');if(v){v.setAttribute('list','real-version-options');let list=document.getElementById('real-version-options');if(!list){list=document.createElement('datalist');list.id='real-version-options';v.parentElement.appendChild(list)}const stored=S.apps.find(a=>a.binding?.key===selected?.key);const versions=Array.from(new Set([selected?.version,...(stored?.store||[]).map(x=>x.v)].filter(Boolean)));list.innerHTML=versions.map(x=>`<option value="${h(x)}"></option>`).join('')}
   }
-  function selectCandidate(candidate){const M=UI.modal;if(!M||!['record','cardnew'].includes(M.type))return;const D=M.d;D.remoteCandidate=candidate;if(M.type==='cardnew'){D.name=candidate.name;D.v=candidate.version;D.platform=candidate.platform==='ios'?'iOS':'Android';D.channel=candidate.channel;M.realMatch={apps:[candidate]};renderModal();return}D.appName=candidate.name;if(!M.editId||!D.version)D.version=candidate.version;D.platform=candidate.platform==='ios'?'iOS':'Android';D.channel=candidate.channel;M.realMatch={apps:[candidate]};renderModal()}
-  async function search(M=UI.modal){if(!M||!['record','cardnew'].includes(M.type))return;const D=M.d,platform=sourcePlatform(D.platform),q=String((M.type==='cardnew'?D.name:D.appName)||'').trim();const run=++generation;if(request)request.abort();if(!platform){M.realMatch={error:'此版本仅支持中国区 App Store（iOS）和应用宝（Android），请切换平台。'};helper();return}if(q.length<2){M.realMatch={};helper();return}request=new AbortController();M.realMatch={loading:true};helper();try{const result=await api('/api/search?q='+encodeURIComponent(q)+'&platform='+platform,{signal:request.signal});if(UI.modal!==M||run!==generation)return;M.realMatch={apps:result.apps};const exact=result.apps.filter(a=>normalizedAppName(a.name)===normalizedAppName(q));if(exact.length===1)selectCandidate(exact[0]);else if(result.apps.length===1&&/^https?:/.test(q))selectCandidate(result.apps[0]);else{if(!result.apps.length)M.realMatch.error='未找到匹配的真实 App。请核对平台，或粘贴该渠道的官方商店详情链接。';helper()}}catch(e){if(e.name==='AbortError'||UI.modal!==M||run!==generation)return;M.realMatch={error:e.message};helper()}}
+  function selectCandidate(candidate){const M=UI.modal;if(!M||!['record','cardnew'].includes(M.type))return;const D=M.d;D.remoteCandidate=candidate;if(M.type==='cardnew'){D.name=candidate.name;D.v=candidate.version;D.platform=candidate.platform==='ios'?'iOS':'Android';D.channel=candidate.channel;M.realMatch={apps:[candidate]};renderModal();return}D.appName=candidate.name;const existing=S.apps.find(a=>a.binding?.key===candidate.key);D.app=existing?.id||'';if((!M.editId&&!D.versionEdited)||!D.version)D.version=candidate.version;D.platform=candidate.platform==='ios'?'iOS':'Android';D.channel=candidate.channel;M.realMatch={apps:[candidate]};renderModal()}
+  async function search(M=UI.modal){if(!M||!['record','cardnew'].includes(M.type))return;const D=M.d,platform=sourcePlatform(D.platform),q=String((M.type==='cardnew'?D.name:D.appName)||'').trim();const run=++generation;if(request)request.abort();if(!platform){M.realMatch={error:'此版本仅支持中国区 App Store（iOS）和应用宝（Android），请切换平台。'};helper();return}if(q.length<2){M.realMatch={};helper();return}request=new AbortController();M.realMatch={loading:true};helper();try{const result=await api('/api/search?q='+encodeURIComponent(q)+'&platform='+platform,{signal:request.signal});if(UI.modal!==M||run!==generation)return;M.realMatch={apps:result.apps};const exact=result.apps.filter(a=>normalizedAppName(a.name)===normalizedAppName(q));if(exact.length===1)selectCandidate(exact[0]);else if(result.apps.length===1&&(/^https?:/.test(q)||q===result.apps[0].id))selectCandidate(result.apps[0]);else{if(!result.apps.length)M.realMatch.error='未找到匹配的真实 App。请核对平台，或粘贴该渠道的官方商店详情链接。';helper()}}catch(e){if(e.name==='AbortError'||UI.modal!==M||run!==generation)return;M.realMatch={error:e.message};helper()}}
   const originalRenderModal=renderModal;renderModal=function(){originalRenderModal();helper()};
   ACT['real-app-select']=t=>{const candidate=UI.modal?.realMatch?.apps?.[Number(t.dataset.i)];if(candidate)selectCandidate(candidate)};
   const originalOpen=ACT['record-form'];ACT['record-form']=function(t){originalOpen(t);const M=UI.modal,a=APP(M.d.app);if(a?.binding){M.d.remoteCandidate={...a.binding,name:a.name,iconUrl:a.iconUrl,version:storeLatest(a).v,developer:'',channel:a.channel};helper()}else if(M.d.appName&&!a?.demo)search(M)};
   const originalEdit=ACT['rec-edit'];ACT['rec-edit']=function(t){originalEdit(t);const M=UI.modal,a=APP(M.d.app);if(a?.binding){M.d.remoteCandidate={...a.binding,name:a.name,iconUrl:a.iconUrl,version:storeLatest(a).v,channel:a.channel};helper()}else if(!a?.demo)search(M)};
-  const originalSave=ACT['rf-save'];ACT['rf-save']=async function(){const M=UI.modal;if(!M||M.saving)return;const D=M.d,existing=APP(D.app);const isUnchangedDemo=existing?.demo&&normalizedAppName(existing.name)===normalizedAppName(D.appName);if(isUnchangedDemo)return originalSave();const selected=D.remoteCandidate;if(!selected||normalizedAppName(selected.name)!==normalizedAppName(D.appName)||selected.platform!==sourcePlatform(D.platform)){M.err='请先匹配并确认真实 App。若查询无结果，请核对平台或粘贴官方商店链接。';renderModal();await search(M);return}if(!D.version)D.version=selected.version;M.saving=true;M.err=null;const saveButton=document.querySelector('[data-act="rf-save"]');if(saveButton){saveButton.disabled=true;saveButton.textContent='核对真实版本并保存…'}try{const {app}=await api('/api/track',{method:'POST',body:JSON.stringify({platform:selected.platform,id:selected.id})});if(UI.modal!==M)return;D.remote=app;D.appName=app.name;M.saving=false;originalSave()}catch(e){if(UI.modal!==M)return;M.saving=false;M.err='未能绑定后台监测：'+e.message+'。记录尚未保存，请重试。';renderModal()}};
-  ACT['real-check']=async t=>{const a=APP(t.dataset.app);if(!a?.binding)return;try{toast('正在检查真实商店…');const {app}=await api('/api/track',{method:'POST',body:JSON.stringify(a.binding)});apply(a,app);save(true);render();toast('已读取真实商店版本 '+app.version)}catch(e){a.monitor={...a.monitor,status:'error',error:e.message};save(true);render();toast('检查失败，保留上次成功数据：'+e.message)}};
+  async function ensureMatch(M){
+    const D=M.d,name=M.type==='cardnew'?D.name:D.appName;
+    if(D.remoteCandidate&&normalizedAppName(D.remoteCandidate.name)===normalizedAppName(name)&&D.remoteCandidate.platform===sourcePlatform(D.platform))return D.remoteCandidate;
+    clearTimeout(timer);await search(M);if(UI.modal!==M)return null;
+    const selected=D.remoteCandidate,current=M.type==='cardnew'?D.name:D.appName;
+    return selected&&normalizedAppName(selected.name)===normalizedAppName(current)&&selected.platform===sourcePlatform(D.platform)?selected:null;
+  }
+  function unchanged(M,selected){const D=M.d;return D.remoteCandidate?.key===selected.key&&normalizedAppName(selected.name)===normalizedAppName(M.type==='cardnew'?D.name:D.appName)&&selected.platform===sourcePlatform(D.platform)}
+  const originalSave=ACT['rf-save'];ACT['rf-save']=async function(){
+    const M=UI.modal;if(!M||M.saving)return;const D=M.d,existing=APP(D.app);
+    if(existing?.demo&&normalizedAppName(existing.name)===normalizedAppName(D.appName))return originalSave();
+    M.saving=true;M.err=null;
+    try{
+      const selected=await ensureMatch(M);if(UI.modal!==M)return;
+      if(!selected){M.err=M.realMatch?.error||'请先选择匹配的真实 App，核对平台或粘贴官方商店链接。';renderModal();return}
+      if(!D.version)D.version=selected.version;
+      if(!D.date||!D.scene){M.err='请填写采集日期和业务场景';renderModal();return}
+      const known=S.apps.find(a=>a.binding?.key===selected.key);
+      let app;
+      try{({app}=await api('/api/track',{method:'POST',body:JSON.stringify({platform:selected.platform,id:selected.id})}))}
+      catch(e){
+        if(UI.modal!==M||!unchanged(M,selected))return;
+        if(!known)throw e;
+        // Existing research remains editable even when the data service is unavailable.
+        if(e.scope==='source'&&e.app?.key===known.binding.key)apply(known,e.app);else known.monitor={...known.monitor,readError:e.message};D.app=known.id;delete D.remote;
+        originalSave();toast('记录已保存；商店核对失败，保留已有真实版本：'+e.message);return;
+      }
+      if(UI.modal!==M)return;if(!unchanged(M,selected)){M.err='输入已改变，请重新确认 App 后保存';renderModal();return}
+      D.remote=app;D.appName=app.name;originalSave();
+      if(app.status==='error')toast('记录已保存；来源检查失败，保留上次成功版本：'+app.error);
+    }catch(e){if(UI.modal===M){M.err='未能绑定后台监测：'+e.message+'。已填写内容保留，请重试。';renderModal()}}
+    finally{M.saving=false}
+  };
+  ACT['real-check']=async t=>{const a=APP(t.dataset.app);if(!a?.binding)return;try{toast('正在检查真实商店…');const {app}=await api('/api/track',{method:'POST',body:JSON.stringify(a.binding)});apply(a,app);save(true);render();toast(app.status==='error'?'来源检查失败，保留上次成功版本：'+app.error:'已读取后台真实商店版本 '+app.version)}catch(e){a.monitor={...a.monitor,readError:e.message};save(true);render();toast('检查失败，保留上次成功数据：'+e.message)}};
   const oldStoreForm=ACT['store-form'];ACT['store-form']=t=>{if(APP(t.dataset.app)?.binding)return ACT['real-check'](t);const available=S.apps.find(a=>!a.binding);if(!available)return toast('真实 App 请在档案中检查商店更新');oldStoreForm({dataset:{app:t.dataset.app||available.id}})};
-  const oldCnSave=ACT['cn-save'];ACT['cn-save']=async()=>{const M=UI.modal,D=M.d;if(D.mode!=='new')return oldCnSave();if(M.saving)return;const selected=D.remoteCandidate;if(!selected||normalizedAppName(selected.name)!==normalizedAppName(D.name)||selected.platform!==sourcePlatform(D.platform)){M.err='请先匹配并确认真实 App';renderModal();await search(M);return}const existing=S.apps.find(a=>a.binding?.key===selected.key);if(existing&&PROJ(M.pid).apps.some(a=>a.id===existing.id)){M.err='此 App 已在当前项目中';return renderModal()}M.saving=true;try{const {app}=await api('/api/track',{method:'POST',body:JSON.stringify({platform:selected.platform,id:selected.id})});if(UI.modal!==M)return;D.remote=app;D.name=app.name;D.v=app.version;M.saving=false;oldCnSave()}catch(e){if(UI.modal!==M)return;M.saving=false;M.err='真实 App 登记失败：'+e.message;renderModal()}};
-  document.addEventListener('input',e=>{if(!['rf-app','cn-n'].includes(e.target.id)||!UI.modal)return;delete UI.modal.d.remoteCandidate;delete UI.modal.d.remote;UI.modal.realMatch={};clearTimeout(timer);timer=setTimeout(()=>search(),650)});
-  document.addEventListener('change',e=>{if(!['rf-pf','cn-p'].includes(e.target.id)||!UI.modal)return;delete UI.modal.d.remoteCandidate;delete UI.modal.d.remote;search()});
-  async function refresh(){if(refreshing)return;const apps=S.apps.filter(a=>a.binding?.key);if(!apps.length)return;refreshing=true;try{for(let offset=0;offset<apps.length;offset+=30){const batch=apps.slice(offset,offset+30),result=await api('/api/catalog?keys='+encodeURIComponent(batch.map(a=>a.binding.key).join(',')));for(const row of result.apps){for(const a of batch.filter(a=>a.binding.key===row.key))apply(a,row)}}save(true);if(!UI.modal)render()}catch(e){for(const a of apps){a.monitor={...a.monitor,status:'error',error:'未能读取后台检查状态：'+e.message}}save(true);if(!UI.modal)render()}finally{refreshing=false}}
-  globalThis.RealData={apply,badge,refresh,search,api,helper};
-  refresh();setInterval(refresh,60000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh()});render();
+  const oldCnSave=ACT['cn-save'];ACT['cn-save']=async()=>{
+    const M=UI.modal,D=M.d;if(D.mode!=='new')return oldCnSave();if(M.saving)return;
+    if(!D.scenes.length){M.err='至少选择一个要调查的业务场景。';renderModal();return}
+    M.saving=true;
+    try{
+      const selected=await ensureMatch(M);if(UI.modal!==M)return;
+      if(!selected){M.err=M.realMatch?.error||'请先选择匹配的真实 App';renderModal();return}
+      const existing=S.apps.find(a=>a.binding?.key===selected.key);
+      if(existing&&PROJ(M.pid).apps.some(a=>a.id===existing.id)){M.err='此 App 已在当前项目中';renderModal();return}
+      const {app}=await api('/api/track',{method:'POST',body:JSON.stringify({platform:selected.platform,id:selected.id})});
+      if(UI.modal!==M)return;if(!unchanged(M,selected)){M.err='输入已改变，请重新确认 App 后保存';renderModal();return}
+      D.remote=app;D.name=app.name;D.v=app.version;oldCnSave();
+    }catch(e){if(UI.modal===M){M.err='真实 App 登记失败：'+e.message;renderModal()}}
+    finally{M.saving=false}
+  };
+  document.addEventListener('input',e=>{if(e.target.id==='rf-v'&&UI.modal?.type==='record'){UI.modal.d.versionEdited=true;return}if(!['rf-app','cn-n'].includes(e.target.id)||!UI.modal)return;++generation;if(request)request.abort();const M=UI.modal;delete M.d.remoteCandidate;delete M.d.remote;M.realMatch={};helper();clearTimeout(timer);if(!e.isComposing)timer=setTimeout(()=>{if(UI.modal===M)search(M)},650)});
+  document.addEventListener('compositionend',e=>{if(!['rf-app','cn-n'].includes(e.target.id)||!UI.modal)return;clearTimeout(timer);const M=UI.modal;timer=setTimeout(()=>{if(UI.modal===M)search(M)},650)});
+  document.addEventListener('change',e=>{if(!['rf-pf','cn-p'].includes(e.target.id)||!UI.modal)return;clearTimeout(timer);const M=UI.modal,D=M.d;delete D.remoteCandidate;delete D.remote;D.app='';if(!M.editId&&!D.versionEdited){if(M.type==='cardnew')D.v='';else D.version=''}D.channel=D.platform==='Android'?'应用宝':sourcePlatform(D.platform)==='ios'?'App Store':'';const channel=document.getElementById(M.type==='cardnew'?'cn-ch':'rf-ch');if(channel)channel.value=D.channel;const version=document.getElementById(M.type==='cardnew'?'cn-v':'rf-v');if(version)version.value=M.type==='cardnew'?D.v:D.version;search(M)});
+  async function bindExistingApps(){
+    for(const a of S.apps.filter(a=>!a.demo&&!a.demoScope&&!a.binding)){
+      const platform=sourcePlatform(a.platform);if(!platform){a.bindingError='暂不支持此平台的真实商店核验';continue}
+      try{const result=await api('/api/search?q='+encodeURIComponent(a.name)+'&platform='+platform);const matches=result.apps.filter(x=>normalizedAppName(x.name)===normalizedAppName(a.name));if(matches.length!==1){a.bindingError='需要选择准确的商店 App，请编辑档案后核对';continue}const {app}=await api('/api/track',{method:'POST',body:JSON.stringify({platform,id:matches[0].id})});if(!S.apps.includes(a))continue;apply(a,app);delete a.bindingError}catch(e){a.bindingError='商店身份核验失败，保留已有资料：'+e.message}
+    }
+    save(true);if(!UI.modal)render();
+  }
+  async function refresh(){if(refreshing)return;const apps=S.apps.filter(a=>a.binding?.key);if(!apps.length)return;refreshing=true;try{for(let offset=0;offset<apps.length;offset+=30){const batch=apps.slice(offset,offset+30),result=await api('/api/catalog?keys='+encodeURIComponent(batch.map(a=>a.binding.key).join(',')));for(const a of batch){const row=result.apps.find(row=>row.key===a.binding.key);if(row)apply(a,row);else a.monitor={...a.monitor,readError:'后台未找到该 App 的监测登记，请在档案中重新核对商店'};}}save(true);if(!UI.modal)render()}catch(e){for(const a of apps){a.monitor={...a.monitor,readError:'未能读取后台检查状态：'+e.message}}save(true);if(!UI.modal)render()}finally{refreshing=false}}
+  globalThis.RealData={apply,badge,refresh,search,api,helper,statusText,bindExistingApps};
+  bindExistingApps().then(refresh);setInterval(refresh,60000);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh()});render();
 })();
 
 </script>
